@@ -272,6 +272,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun showMessage(message: String) {
+        snackbarFlow.value = message
+    }
+
     fun clearSnackbar() {
         snackbarFlow.value = null
     }

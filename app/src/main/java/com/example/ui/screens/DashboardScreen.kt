@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Notifications
@@ -92,6 +93,7 @@ fun DashboardScreen(
     onToggleMaster: (Boolean) -> Unit,
     onToggleBackgroundRunning: (Boolean) -> Unit,
     onPickImage: () -> Unit,
+    onPickFromFiles: () -> Unit,
     onTriggerPreview: () -> Unit,
     onToggleSocialApp: (SocialApp, Boolean) -> Unit,
     onOpenOverlayPermission: () -> Unit,
@@ -184,6 +186,7 @@ fun DashboardScreen(
             UploadedImageCard(
                 uiState = uiState,
                 onPickImage = onPickImage,
+                onPickFromFiles = onPickFromFiles,
                 onTriggerPreview = onTriggerPreview
             )
         }
@@ -486,6 +489,7 @@ private fun MasterPowerCard(
 private fun UploadedImageCard(
     uiState: MainUiState,
     onPickImage: () -> Unit,
+    onPickFromFiles: () -> Unit,
     onTriggerPreview: () -> Unit
 ) {
     val context = LocalContext.current
@@ -629,6 +633,7 @@ private fun UploadedImageCard(
             ) {
                 Button(
                     onClick = onPickImage,
+                    enabled = !uiState.isImportingImage,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -641,7 +646,24 @@ private fun UploadedImageCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(if (settings.hasUploadedImage) "Change Image" else "Upload Image")
+                    Text(if (settings.hasUploadedImage) "Change" else "Upload Image")
+                }
+
+                OutlinedButton(
+                    onClick = onPickFromFiles,
+                    enabled = !uiState.isImportingImage,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("upload_from_files_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FolderOpen,
+                        contentDescription = "Choose image from files",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Files")
                 }
 
                 if (settings.hasUploadedImage) {
@@ -654,11 +676,11 @@ private fun UploadedImageCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PlayCircleOutline,
-                            contentDescription = null,
+                            contentDescription = "Test overlay for 5 seconds",
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Test 5s")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Test")
                     }
                 }
             }

@@ -113,9 +113,20 @@ private fun VeilCastApp(
         selectedTab = AppTab.DASHBOARD
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     // Zero-permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onImageSelected(uri)
+        }
+    }
+
+    // Zero-permission Storage Access Framework picker (works on all Android devices & folders)
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             viewModel.onImageSelected(uri)
@@ -139,10 +150,26 @@ private fun VeilCastApp(
         }
     }
 
+    val launchFilePicker: () -> Unit = {
+        runCatching {
+            documentPickerLauncher.launch(arrayOf("image/*"))
+        }.onFailure {
+            viewModel.showMessage("No image picker or file manager was found on this device.")
+        }
+    }
+
     val launchPhotoPicker: () -> Unit = {
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+            runCatching {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }.onFailure {
+                launchFilePicker()
+            }
+        } else {
+            launchFilePicker()
+        }
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -222,6 +249,7 @@ private fun VeilCastApp(
                             onToggleMaster = viewModel::toggleMaster,
                             onToggleBackgroundRunning = viewModel::setBackgroundRunningEnabled,
                             onPickImage = launchPhotoPicker,
+                            onPickFromFiles = launchFilePicker,
                             onTriggerPreview = viewModel::triggerLivePreview,
                             onToggleSocialApp = viewModel::setSocialAppEnabled,
                             onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
