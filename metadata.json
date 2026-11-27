@@ -1,0 +1,6 @@
+{
+  "name": "VeilCast",
+  "description": "Background image pop-up scheduler and floating social media overlay controller for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

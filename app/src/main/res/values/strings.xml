@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">VeilCast</string>
+    <string name="notification_channel_name">Overlay Service</string>
+    <string name="notification_channel_desc">Keeps scheduled image pop-ups and social media overlays active in the background.</string>
+    <string name="action_turn_off">Turn OFF</string>
+    <string name="action_open_app">Open App</string>
+    <string name="overlay_preview_desc">Uploaded overlay image preview</string>
+    <string name="placeholder_art_desc">Upload an image to configure your overlay</string>
+</resources>
