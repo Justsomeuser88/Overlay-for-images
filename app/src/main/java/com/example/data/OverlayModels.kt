@@ -111,7 +111,12 @@ data class OverlaySettings(
     val imageUpdatedAt: Long = 0L,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val remoteRole: com.example.remote.RemoteRole = com.example.remote.RemoteRole.NONE,
+    val remoteTransport: com.example.remote.RemoteTransport = com.example.remote.RemoteTransport.WIFI_HOTSPOT,
     val remoteRoomCode: String = "",
+    val remoteTargetHost: String = "",
+    val remoteTargetPort: Int = com.example.remote.RemoteProtocol.DEFAULT_TCP_PORT,
+    val remoteTargetBtAddress: String = "",
+    val remoteTargetBtName: String = "",
     val remoteAdminImagePath: String? = null,
     val remoteAdminImageUpdatedAt: Long = 0L
 ) {
@@ -119,7 +124,14 @@ data class OverlaySettings(
         get() = !imageFilePath.isNullOrBlank()
 
     val isRemotePaired: Boolean
-        get() = remoteRole != com.example.remote.RemoteRole.NONE && remoteRoomCode.isNotBlank()
+        get() = when (remoteRole) {
+            com.example.remote.RemoteRole.NONE -> false
+            com.example.remote.RemoteRole.ADMIN -> remoteRoomCode.isNotBlank()
+            com.example.remote.RemoteRole.RECEIVER -> when (remoteTransport) {
+                com.example.remote.RemoteTransport.WIFI_HOTSPOT -> remoteTargetHost.isNotBlank() && remoteRoomCode.isNotBlank()
+                com.example.remote.RemoteTransport.BLUETOOTH -> remoteTargetBtAddress.isNotBlank() && remoteRoomCode.isNotBlank()
+            }
+        }
 
     fun isSocialAppEnabled(app: SocialApp): Boolean = when (app) {
         SocialApp.INSTAGRAM -> instagramEnabled

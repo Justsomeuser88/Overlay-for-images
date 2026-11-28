@@ -56,14 +56,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.remote.safeAuthStateFlow
-import com.example.remote.safeCurrentFirebaseUser
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.PermissionPromptType
 import com.example.ui.screens.CustomizeScreen
 import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.RemoteControlAuthGate
+import com.example.ui.screens.RemoteControlScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.VeilCastTheme
 
@@ -106,8 +104,6 @@ private fun VeilCastApp(
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val currentUser by remember(context) { safeAuthStateFlow(context) }
-        .collectAsStateWithLifecycle(initialValue = safeCurrentFirebaseUser(context))
 
     // Refresh permissions & manage background-running lifecycle cleanly
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -270,8 +266,7 @@ private fun VeilCastApp(
                             modifier = contentModifier
                         )
 
-                        AppTab.REMOTE -> RemoteControlAuthGate(
-                            currentUser = currentUser,
+                        AppTab.REMOTE -> RemoteControlScreen(
                             mainUiState = uiState,
                             onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
                             onShowSnackbar = viewModel::showMessage,

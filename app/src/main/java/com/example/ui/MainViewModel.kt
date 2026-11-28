@@ -13,7 +13,6 @@ import com.example.data.PermissionStatus
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
 import com.example.remote.RemoteRole
-import com.example.remote.safeCurrentFirebaseUser
 import com.example.service.OverlayForegroundService
 import com.example.service.OverlayRuntimeHolder
 import com.example.service.PermissionHelper
@@ -93,12 +92,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !OverlayRuntimeHolder.state.value.isServiceRunning
             ) {
                 OverlayForegroundService.startService(appContext)
-            } else if (current.remoteRole == RemoteRole.RECEIVER &&
-                current.remoteRoomCode.isNotBlank() &&
-                safeCurrentFirebaseUser(appContext) != null &&
-                canDraw
+            } else if (current.isRemotePaired &&
+                (current.remoteRole == RemoteRole.ADMIN || canDraw)
             ) {
-                OverlayForegroundService.startRemoteReceiver(appContext)
+                OverlayForegroundService.startRemoteSession(appContext)
             }
         }
     }

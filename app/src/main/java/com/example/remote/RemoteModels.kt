@@ -1,15 +1,11 @@
 package com.example.remote
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
+import android.os.Build
 
-enum class RemoteRole(val label: String) {
-    NONE("Not Connected"),
-    ADMIN("Admin (Controller)"),
-    RECEIVER("Receiver (Target)");
+enum class RemoteRole {
+    NONE,
+    ADMIN,
+    RECEIVER;
 
     companion object {
         fun fromName(raw: String?): RemoteRole =
@@ -17,43 +13,64 @@ enum class RemoteRole(val label: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
-data class RemoteRoom(
-    @DocumentId val id: String = "",
-    val adminUid: String = "",
-    val adminDeviceName: String = "",
-    val receiverUid: String = "",
-    val receiverDeviceName: String = "",
-    val status: String = STATUS_WAITING,
-    val overlayActive: Boolean = false,
-    val imageBase64: String = "",
-    val imageVersion: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-) {
+enum class RemoteTransport(val label: String) {
+    WIFI_HOTSPOT("Wi-Fi / Hotspot"),
+    BLUETOOTH("Bluetooth");
+
     companion object {
-        const val STATUS_WAITING = "waiting"
-        const val STATUS_CONNECTED = "connected"
-        const val STATUS_DISCONNECTED = "disconnected"
+        fun fromName(raw: String?): RemoteTransport =
+            entries.firstOrNull { it.name == raw } ?: WIFI_HOTSPOT
     }
-
-    val isWaiting: Boolean
-        get() = status == STATUS_WAITING
-
-    val isConnected: Boolean
-        get() = status == STATUS_CONNECTED
-
-    val isDisconnected: Boolean
-        get() = status == STATUS_DISCONNECTED
-
-    val hasRemoteImage: Boolean
-        get() = imageBase64.isNotBlank() && imageVersion > 0L
 }
 
-sealed interface RemoteRoomState {
-    data object Idle : RemoteRoomState
-    data object Loading : RemoteRoomState
-    data class Active(val room: RemoteRoom) : RemoteRoomState
-    data class Error(val message: String) : RemoteRoomState
+data class DiscoveredAdminHost(
+    val deviceName: String,
+    val hostAddress: String,
+    val port: Int,
+    val lastSeenMs: Long
+)
+
+data class PairedBluetoothDevice(
+    val name: String,
+    val address: String
+)
+
+data class RemoteLiveState(
+    val role: RemoteRole = RemoteRole.NONE,
+    val transport: RemoteTransport = RemoteTransport.WIFI_HOTSPOT,
+    val pinCode: String = "",
+    val isServerListening: Boolean = false,
+    val isConnected: Boolean = false,
+    val isConnecting: Boolean = false,
+    val peerDeviceName: String = "",
+    val localIpAddresses: List<String> = emptyList(),
+    val localPort: Int = RemoteProtocol.DEFAULT_TCP_PORT,
+    val targetHost: String = "",
+    val targetBluetoothAddress: String = "",
+    val targetBluetoothName: String = "",
+    val overlayActive: Boolean = false,
+    val hasImage: Boolean = false,
+    val imageVersion: Long = 0L,
+    val statusText: String = "",
+    val lastError: String? = null
+)
+
+object RemoteProtocol {
+    const val DEFAULT_TCP_PORT = 45871
+    const val DISCOVERY_UDP_PORT = 45872
+    const val BLUETOOTH_SERVICE_NAME = "OverlayRemoteControl"
+    const val BLUETOOTH_UUID_STRING = "8d9f4b6c-7c4e-4e7e-9c9c-3a1e5b2d4f10"
+    const val DISCOVERY_MAGIC = "OVERLAY_ADMIN_V1"
+
+    fun currentDeviceDisplayName(): String {
+        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        val combined = when {
+            model.isBlank() -> "Android Phone"
+            manufacturer.isBlank() -> model
+            model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "${manufacturer.replaceFirstChar { it.uppercase() }} $model"
+        }
+        return combined.take(48).ifBlank { "Android Phone" }
+    }
 }

@@ -41,7 +41,12 @@ class SettingsRepository(private val context: Context) {
         val IMAGE_UPDATED_AT = longPreferencesKey("image_updated_at")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val REMOTE_ROLE = stringPreferencesKey("remote_role")
+        val REMOTE_TRANSPORT = stringPreferencesKey("remote_transport")
         val REMOTE_ROOM_CODE = stringPreferencesKey("remote_room_code")
+        val REMOTE_TARGET_HOST = stringPreferencesKey("remote_target_host")
+        val REMOTE_TARGET_PORT = intPreferencesKey("remote_target_port")
+        val REMOTE_TARGET_BT_ADDRESS = stringPreferencesKey("remote_target_bt_address")
+        val REMOTE_TARGET_BT_NAME = stringPreferencesKey("remote_target_bt_name")
         val REMOTE_ADMIN_IMAGE_PATH = stringPreferencesKey("remote_admin_image_path")
         val REMOTE_ADMIN_IMAGE_UPDATED_AT = longPreferencesKey("remote_admin_image_updated_at")
     }
@@ -75,7 +80,12 @@ class SettingsRepository(private val context: Context) {
             imageUpdatedAt = prefs[Keys.IMAGE_UPDATED_AT] ?: 0L,
             themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE]),
             remoteRole = com.example.remote.RemoteRole.fromName(prefs[Keys.REMOTE_ROLE]),
+            remoteTransport = com.example.remote.RemoteTransport.fromName(prefs[Keys.REMOTE_TRANSPORT]),
             remoteRoomCode = prefs[Keys.REMOTE_ROOM_CODE] ?: "",
+            remoteTargetHost = prefs[Keys.REMOTE_TARGET_HOST] ?: "",
+            remoteTargetPort = prefs[Keys.REMOTE_TARGET_PORT] ?: com.example.remote.RemoteProtocol.DEFAULT_TCP_PORT,
+            remoteTargetBtAddress = prefs[Keys.REMOTE_TARGET_BT_ADDRESS] ?: "",
+            remoteTargetBtName = prefs[Keys.REMOTE_TARGET_BT_NAME] ?: "",
             remoteAdminImagePath = validRemoteAdminPath,
             remoteAdminImageUpdatedAt = prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] ?: 0L
         )
@@ -176,10 +186,50 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setRemoteSession(role: com.example.remote.RemoteRole, roomCode: String) {
+    suspend fun setRemoteAdminSession(
+        transport: com.example.remote.RemoteTransport,
+        pinCode: String
+    ) {
         context.overlayPreferencesDataStore.edit { prefs ->
-            prefs[Keys.REMOTE_ROLE] = role.name
-            prefs[Keys.REMOTE_ROOM_CODE] = roomCode
+            prefs[Keys.REMOTE_ROLE] = com.example.remote.RemoteRole.ADMIN.name
+            prefs[Keys.REMOTE_TRANSPORT] = transport.name
+            prefs[Keys.REMOTE_ROOM_CODE] = pinCode
+            prefs[Keys.REMOTE_TARGET_HOST] = ""
+            prefs[Keys.REMOTE_TARGET_PORT] = com.example.remote.RemoteProtocol.DEFAULT_TCP_PORT
+            prefs[Keys.REMOTE_TARGET_BT_ADDRESS] = ""
+            prefs[Keys.REMOTE_TARGET_BT_NAME] = ""
+        }
+    }
+
+    suspend fun setRemoteReceiverWifiSession(
+        host: String,
+        port: Int,
+        pinCode: String
+    ) {
+        context.overlayPreferencesDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_ROLE] = com.example.remote.RemoteRole.RECEIVER.name
+            prefs[Keys.REMOTE_TRANSPORT] = com.example.remote.RemoteTransport.WIFI_HOTSPOT.name
+            prefs[Keys.REMOTE_ROOM_CODE] = pinCode
+            prefs[Keys.REMOTE_TARGET_HOST] = host.trim()
+            prefs[Keys.REMOTE_TARGET_PORT] = port
+            prefs[Keys.REMOTE_TARGET_BT_ADDRESS] = ""
+            prefs[Keys.REMOTE_TARGET_BT_NAME] = ""
+        }
+    }
+
+    suspend fun setRemoteReceiverBluetoothSession(
+        btAddress: String,
+        btName: String,
+        pinCode: String
+    ) {
+        context.overlayPreferencesDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_ROLE] = com.example.remote.RemoteRole.RECEIVER.name
+            prefs[Keys.REMOTE_TRANSPORT] = com.example.remote.RemoteTransport.BLUETOOTH.name
+            prefs[Keys.REMOTE_ROOM_CODE] = pinCode
+            prefs[Keys.REMOTE_TARGET_HOST] = ""
+            prefs[Keys.REMOTE_TARGET_PORT] = com.example.remote.RemoteProtocol.DEFAULT_TCP_PORT
+            prefs[Keys.REMOTE_TARGET_BT_ADDRESS] = btAddress.trim()
+            prefs[Keys.REMOTE_TARGET_BT_NAME] = btName.trim()
         }
     }
 
@@ -199,6 +249,10 @@ class SettingsRepository(private val context: Context) {
         context.overlayPreferencesDataStore.edit { prefs ->
             prefs[Keys.REMOTE_ROLE] = com.example.remote.RemoteRole.NONE.name
             prefs[Keys.REMOTE_ROOM_CODE] = ""
+            prefs[Keys.REMOTE_TARGET_HOST] = ""
+            prefs[Keys.REMOTE_TARGET_PORT] = com.example.remote.RemoteProtocol.DEFAULT_TCP_PORT
+            prefs[Keys.REMOTE_TARGET_BT_ADDRESS] = ""
+            prefs[Keys.REMOTE_TARGET_BT_NAME] = ""
             prefs.remove(Keys.REMOTE_ADMIN_IMAGE_PATH)
             prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = 0L
         }
@@ -209,7 +263,12 @@ class SettingsRepository(private val context: Context) {
             val preservedPath = prefs[Keys.IMAGE_FILE_PATH]
             val preservedUpdated = prefs[Keys.IMAGE_UPDATED_AT]
             val preservedRemoteRole = prefs[Keys.REMOTE_ROLE]
+            val preservedRemoteTransport = prefs[Keys.REMOTE_TRANSPORT]
             val preservedRemoteCode = prefs[Keys.REMOTE_ROOM_CODE]
+            val preservedRemoteHost = prefs[Keys.REMOTE_TARGET_HOST]
+            val preservedRemotePort = prefs[Keys.REMOTE_TARGET_PORT]
+            val preservedRemoteBtAddr = prefs[Keys.REMOTE_TARGET_BT_ADDRESS]
+            val preservedRemoteBtName = prefs[Keys.REMOTE_TARGET_BT_NAME]
             val preservedRemoteImg = prefs[Keys.REMOTE_ADMIN_IMAGE_PATH]
             val preservedRemoteImgTs = prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT]
             prefs.clear()
@@ -219,7 +278,12 @@ class SettingsRepository(private val context: Context) {
             }
             if (!preservedRemoteRole.isNullOrBlank() && !preservedRemoteCode.isNullOrBlank()) {
                 prefs[Keys.REMOTE_ROLE] = preservedRemoteRole
+                if (!preservedRemoteTransport.isNullOrBlank()) prefs[Keys.REMOTE_TRANSPORT] = preservedRemoteTransport
                 prefs[Keys.REMOTE_ROOM_CODE] = preservedRemoteCode
+                if (!preservedRemoteHost.isNullOrBlank()) prefs[Keys.REMOTE_TARGET_HOST] = preservedRemoteHost
+                if (preservedRemotePort != null) prefs[Keys.REMOTE_TARGET_PORT] = preservedRemotePort
+                if (!preservedRemoteBtAddr.isNullOrBlank()) prefs[Keys.REMOTE_TARGET_BT_ADDRESS] = preservedRemoteBtAddr
+                if (!preservedRemoteBtName.isNullOrBlank()) prefs[Keys.REMOTE_TARGET_BT_NAME] = preservedRemoteBtName
                 if (!preservedRemoteImg.isNullOrBlank()) {
                     prefs[Keys.REMOTE_ADMIN_IMAGE_PATH] = preservedRemoteImg
                     prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = preservedRemoteImgTs ?: 0L

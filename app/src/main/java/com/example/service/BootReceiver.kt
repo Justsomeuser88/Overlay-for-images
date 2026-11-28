@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import com.example.data.SettingsRepository
 import com.example.remote.RemoteRole
-import com.example.remote.safeCurrentFirebaseUser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,10 +32,8 @@ class BootReceiver : BroadcastReceiver() {
                     settings.hasUploadedImage &&
                     canDraw
 
-                val shouldResumeRemote = settings.remoteRole == RemoteRole.RECEIVER &&
-                    settings.remoteRoomCode.isNotBlank() &&
-                    safeCurrentFirebaseUser(appContext) != null &&
-                    canDraw
+                val shouldResumeRemote = settings.isRemotePaired &&
+                    (settings.remoteRole == RemoteRole.ADMIN || canDraw)
 
                 if (shouldResumeLocal || shouldResumeRemote) {
                     // Android 15-17 may restrict foreground services started from BOOT_COMPLETED;

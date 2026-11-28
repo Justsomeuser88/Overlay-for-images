@@ -1,57 +1,63 @@
 package com.example.ui
 
+import android.app.Application
 import android.net.Uri
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.LocalImageStorage
+import com.example.data.OverlaySettings
 import com.example.data.SettingsRepository
-import com.example.remote.RemoteControlRepository
+import com.example.remote.DiscoveredAdminHost
+import com.example.remote.LocalNetworkHelper
+import com.example.remote.PairedBluetoothDevice
+import com.example.remote.RemoteConnectionManager
+import com.example.remote.RemoteLiveState
+import com.example.remote.RemoteProtocol
 import com.example.remote.RemoteRole
-import com.example.remote.RemoteRoom
-import com.example.remote.RemoteRoomState
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import com.example.remote.RemoteTransport
+import com.example.service.OverlayForegroundService
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class RemoteControlUiState(
     val role: RemoteRole = RemoteRole.NONE,
-    val roomCode: String = "",
-    val roomState: RemoteRoomState = RemoteRoomState.Idle,
+    val transport: RemoteTransport = RemoteTransport.WIFI_HOTSPOT,
+    val pinCode: String = "",
+    val targetHost: String = "",
+    val targetPort: Int = RemoteProtocol.DEFAULT_TCP_PORT,
+    val targetBtAddress: String = "",
+    val targetBtName: String = "",
     val localAdminPreviewPath: String? = null,
     val localAdminPreviewUpdatedAt: Long = 0L,
+    val liveState: RemoteLiveState = RemoteLiveState(),
+    val discoveredAdmins: List<DiscoveredAdminHost> = emptyList(),
+    val pairedBluetoothDevices: List<PairedBluetoothDevice> = emptyList(),
+    val hasBluetoothPermission: Boolean = true,
+    val isBluetoothEnabled: Boolean = false,
+    val suggestedHotspotIp: String = "192.168.43.1",
     val isBusy: Boolean = false,
     val isUploadingImage: Boolean = false,
     val isTogglingOverlay: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
-) {
-    val activeRoom: RemoteRoom?
-        get() = (roomState as? RemoteRoomState.Active)?.room
-}
+)
 
-@OptIn(ExperimentalCoroutinesApi::class)
-class RemoteControlViewModel(
-    private val repository: RemoteControlRepository,
-    private val settingsRepository: SettingsRepository,
-    private val imageStorage: LocalImageStorage,
-    private val currentUserId: String,
-    private val onStartReceiverService: () -> Unit,
-    private val onStopReceiverService: () -> Unit
-) : ViewModel() {
+class RemoteControlViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val settingsRepository = SettingsRepository(appContext)
+    private val imageStorage = LocalImageStorage(appContext)
+
+    private val pairedBluetoothFlow = MutableStateFlow<List<PairedBluetoothDevice>>(emptyList())
+    private val btPermissionFlow = MutableStateFlow(LocalNetworkHelper.hasBluetoothConnectPermission(appContext))
+    private val btEnabledFlow = MutableStateFlow(LocalNetworkHelper.isBluetoothEnabled(appContext))
+    private val suggestedHostIpFlow = MutableStateFlow(LocalNetworkHelper.suggestHotspotHostIp())
 
     private val isBusyFlow = MutableStateFlow(false)
     private val isUploadingFlow = MutableStateFlow(false)
@@ -59,98 +65,137 @@ class RemoteControlViewModel(
     private val statusMessageFlow = MutableStateFlow<String?>(null)
     private val errorMessageFlow = MutableStateFlow<String?>(null)
 
-    @Volatile
-    private var localDisconnectInProgress = false
+    private data class DeviceScanBundle(
+        val discovered: List<DiscoveredAdminHost>,
+        val pairedBt: List<PairedBluetoothDevice>,
+        val hasBtPerm: Boolean,
+        val isBtOn: Boolean,
+        val suggestedIp: String
+    )
 
-    private val sessionFlow = settingsRepository.settingsFlow
-        .map { it.remoteRole to it.remoteRoomCode }
-        .distinctUntilChanged()
+    private data class ActionFlagsBundle(
+        val busy: Boolean,
+        val uploading: Boolean,
+        val toggling: Boolean,
+        val status: String?,
+        val error: String?
+    )
 
-    private val roomStateFlow: StateFlow<RemoteRoomState> = sessionFlow
-        .flatMapLatest { (role, code) ->
-            if (role == RemoteRole.NONE || code.isBlank() || currentUserId.isBlank()) {
-                flowOf<RemoteRoomState>(RemoteRoomState.Idle)
-            } else {
-                repository.observeRoom(code)
-                    .map { room ->
-                        if (room == null || room.isDisconnected) {
-                            handleRemoteSessionEndedByPeer()
-                            RemoteRoomState.Idle
-                        } else {
-                            RemoteRoomState.Active(room)
-                        }
-                    }
-                    .onStart { emit(RemoteRoomState.Loading) }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        emit(
-                            RemoteRoomState.Error(
-                                firestoreError?.localizedMessage
-                                    ?: error.localizedMessage
-                                    ?: "Could not sync with connected device."
-                            )
-                        )
-                    }
-            }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = RemoteRoomState.Idle
-        )
+    private val deviceScanFlow = combine(
+        RemoteConnectionManager.discoveredAdmins,
+        pairedBluetoothFlow,
+        btPermissionFlow,
+        btEnabledFlow,
+        suggestedHostIpFlow
+    ) { discovered, pairedBt, hasBtPerm, isBtOn, suggestedIp ->
+        DeviceScanBundle(discovered, pairedBt, hasBtPerm, isBtOn, suggestedIp)
+    }
 
-    val uiState: StateFlow<RemoteControlUiState> = combine(
-        settingsRepository.settingsFlow,
-        roomStateFlow,
+    private val actionFlagsFlow = combine(
         isBusyFlow,
         isUploadingFlow,
         isTogglingFlow,
         statusMessageFlow,
         errorMessageFlow
-    ) { values ->
-        val settings = values[0] as com.example.data.OverlaySettings
-        val roomState = values[1] as RemoteRoomState
-        val busy = values[2] as Boolean
-        val uploading = values[3] as Boolean
-        val toggling = values[4] as Boolean
-        val status = values[5] as String?
-        val error = values[6] as String?
+    ) { busy, uploading, toggling, status, error ->
+        ActionFlagsBundle(busy, uploading, toggling, status, error)
+    }
+
+    val uiState: StateFlow<RemoteControlUiState> = combine(
+        settingsRepository.settingsFlow,
+        RemoteConnectionManager.state,
+        deviceScanFlow,
+        actionFlagsFlow
+    ) { settings: OverlaySettings, live: RemoteLiveState, scan: DeviceScanBundle, flags: ActionFlagsBundle ->
         RemoteControlUiState(
             role = settings.remoteRole,
-            roomCode = settings.remoteRoomCode,
-            roomState = roomState,
+            transport = settings.remoteTransport,
+            pinCode = settings.remoteRoomCode,
+            targetHost = settings.remoteTargetHost,
+            targetPort = settings.remoteTargetPort,
+            targetBtAddress = settings.remoteTargetBtAddress,
+            targetBtName = settings.remoteTargetBtName,
             localAdminPreviewPath = settings.remoteAdminImagePath,
             localAdminPreviewUpdatedAt = settings.remoteAdminImageUpdatedAt,
-            isBusy = busy,
-            isUploadingImage = uploading,
-            isTogglingOverlay = toggling,
-            statusMessage = status,
-            errorMessage = error
+            liveState = live,
+            discoveredAdmins = scan.discovered,
+            pairedBluetoothDevices = scan.pairedBt,
+            hasBluetoothPermission = scan.hasBtPerm,
+            isBluetoothEnabled = scan.isBtOn,
+            suggestedHotspotIp = scan.suggestedIp,
+            isBusy = flags.busy,
+            isUploadingImage = flags.uploading,
+            isTogglingOverlay = flags.toggling,
+            statusMessage = flags.status,
+            errorMessage = flags.error
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = RemoteControlUiState()
+        initialValue = RemoteControlUiState(
+            hasBluetoothPermission = LocalNetworkHelper.hasBluetoothConnectPermission(appContext),
+            isBluetoothEnabled = LocalNetworkHelper.isBluetoothEnabled(appContext),
+            suggestedHotspotIp = LocalNetworkHelper.suggestHotspotHostIp()
+        )
     )
 
-    fun startAsAdmin() {
+    init {
+        refreshConnectivityInfo()
+    }
+
+    fun refreshConnectivityInfo() {
+        RemoteConnectionManager.refreshLocalIps()
+        val hasPerm = LocalNetworkHelper.hasBluetoothConnectPermission(appContext)
+        btPermissionFlow.value = hasPerm
+        btEnabledFlow.value = LocalNetworkHelper.isBluetoothEnabled(appContext)
+        pairedBluetoothFlow.value = if (hasPerm) {
+            LocalNetworkHelper.getPairedBluetoothDevices(appContext)
+        } else {
+            emptyList()
+        }
+        suggestedHostIpFlow.value = LocalNetworkHelper.suggestHotspotHostIp()
+    }
+
+    fun setWifiDiscoveryActive(active: Boolean) {
+        if (active) {
+            RemoteConnectionManager.startDiscoveryScanner()
+        } else {
+            RemoteConnectionManager.stopDiscoveryScanner()
+        }
+    }
+
+    fun startAsAdmin(transport: RemoteTransport) {
         if (isBusyFlow.value) return
+        if (transport == RemoteTransport.BLUETOOTH) {
+            refreshConnectivityInfo()
+            if (!btPermissionFlow.value) {
+                errorMessageFlow.value = "Grant Bluetooth permission first to host via Bluetooth."
+                return
+            }
+            if (!btEnabledFlow.value) {
+                errorMessageFlow.value = "Turn ON Bluetooth in Android Settings before starting Bluetooth Admin."
+                return
+            }
+        }
+
         viewModelScope.launch {
             isBusyFlow.value = true
             errorMessageFlow.value = null
             statusMessageFlow.value = null
             try {
-                val result = repository.createAdminRoom()
-                result.onSuccess { code ->
-                    onStopReceiverService()
-                    settingsRepository.setRemoteSession(RemoteRole.ADMIN, code)
-                    statusMessageFlow.value = "Admin room created. Enter code $code on the Receiver phone."
-                }.onFailure { err ->
-                    errorMessageFlow.value = err.localizedMessage
-                        ?: "Could not create Admin session. Check your internet connection."
+                val pin = RemoteConnectionManager.generatePinCode()
+                settingsRepository.setRemoteAdminSession(transport = transport, pinCode = pin)
+                RemoteConnectionManager.startAdminHost(
+                    context = appContext,
+                    transport = transport,
+                    pinCode = pin
+                )
+                OverlayForegroundService.startRemoteSession(appContext)
+                statusMessageFlow.value = when (transport) {
+                    RemoteTransport.WIFI_HOTSPOT ->
+                        "Admin started on Wi-Fi / Hotspot! Connect Receiver with PIN $pin."
+                    RemoteTransport.BLUETOOTH ->
+                        "Admin started on Bluetooth! Connect paired Receiver with PIN $pin."
                 }
             } finally {
                 isBusyFlow.value = false
@@ -158,30 +203,47 @@ class RemoteControlViewModel(
         }
     }
 
-    fun connectAsReceiver(rawCode: String, canDrawOverlays: Boolean) {
+    fun connectReceiverWifi(
+        rawHost: String,
+        rawPin: String,
+        port: Int = RemoteProtocol.DEFAULT_TCP_PORT,
+        canDrawOverlays: Boolean
+    ) {
         if (isBusyFlow.value) return
-        val normalized = RemoteControlRepository.normalizeRoomCode(rawCode)
-        if (normalized.length < 6) {
-            errorMessageFlow.value = "Enter the 6-character code shown on the Admin device."
+        val host = rawHost.trim()
+        val pin = rawPin.filter { it.isDigit() }
+        if (host.isBlank()) {
+            errorMessageFlow.value = "Tap a discovered Admin phone or enter the Admin IP address."
             return
         }
+        if (pin.length < 4) {
+            errorMessageFlow.value = "Enter the 4-digit PIN shown on the Admin phone."
+            return
+        }
+
         viewModelScope.launch {
             isBusyFlow.value = true
             errorMessageFlow.value = null
             statusMessageFlow.value = null
             try {
-                val result = repository.joinRoomAsReceiver(normalized)
-                result.onSuccess { joinedCode ->
-                    settingsRepository.setRemoteSession(RemoteRole.RECEIVER, joinedCode)
-                    if (canDrawOverlays) {
-                        onStartReceiverService()
-                        statusMessageFlow.value = "Connected as Receiver! Ready to receive instant overlays."
-                    } else {
-                        statusMessageFlow.value = "Connected as Receiver! Grant 'Display Over Other Apps' to show overlays."
-                    }
-                }.onFailure { err ->
-                    errorMessageFlow.value = err.localizedMessage
-                        ?: "Could not connect with code $normalized."
+                RemoteConnectionManager.stopDiscoveryScanner()
+                settingsRepository.setRemoteReceiverWifiSession(
+                    host = host,
+                    port = port,
+                    pinCode = pin
+                )
+                RemoteConnectionManager.startReceiverClient(
+                    context = appContext,
+                    transport = RemoteTransport.WIFI_HOTSPOT,
+                    pinCode = pin,
+                    targetHost = host,
+                    targetPort = port
+                )
+                OverlayForegroundService.startRemoteSession(appContext)
+                statusMessageFlow.value = if (canDrawOverlays) {
+                    "Connecting to Admin at $host…"
+                } else {
+                    "Connecting to $host. Grant 'Display Over Other Apps' to show overlays."
                 }
             } finally {
                 isBusyFlow.value = false
@@ -189,17 +251,70 @@ class RemoteControlViewModel(
         }
     }
 
-    fun ensureReceiverServiceActive(canDrawOverlays: Boolean) {
-        val current = uiState.value
-        if (current.role == RemoteRole.RECEIVER && current.roomCode.isNotBlank() && canDrawOverlays) {
-            onStartReceiverService()
+    fun connectReceiverBluetooth(
+        device: PairedBluetoothDevice,
+        rawPin: String,
+        canDrawOverlays: Boolean
+    ) {
+        if (isBusyFlow.value) return
+        refreshConnectivityInfo()
+        if (!btPermissionFlow.value) {
+            errorMessageFlow.value = "Grant Bluetooth permission first to connect via Bluetooth."
+            return
+        }
+        if (!btEnabledFlow.value) {
+            errorMessageFlow.value = "Turn ON Bluetooth first."
+            return
+        }
+        val pin = rawPin.filter { it.isDigit() }
+        if (pin.length < 4) {
+            errorMessageFlow.value = "Enter the 4-digit PIN shown on the Admin phone."
+            return
+        }
+
+        viewModelScope.launch {
+            isBusyFlow.value = true
+            errorMessageFlow.value = null
+            statusMessageFlow.value = null
+            try {
+                settingsRepository.setRemoteReceiverBluetoothSession(
+                    btAddress = device.address,
+                    btName = device.name,
+                    pinCode = pin
+                )
+                RemoteConnectionManager.startReceiverClient(
+                    context = appContext,
+                    transport = RemoteTransport.BLUETOOTH,
+                    pinCode = pin,
+                    targetHost = "",
+                    targetBluetoothAddress = device.address,
+                    targetBluetoothName = device.name
+                )
+                OverlayForegroundService.startRemoteSession(appContext)
+                statusMessageFlow.value = if (canDrawOverlays) {
+                    "Connecting via Bluetooth to ${device.name}…"
+                } else {
+                    "Connecting to ${device.name}. Grant 'Display Over Other Apps' to show overlays."
+                }
+            } finally {
+                isBusyFlow.value = false
+            }
+        }
+    }
+
+    fun ensureSessionRunning() {
+        viewModelScope.launch {
+            val settings = settingsRepository.getCurrentSettings()
+            if (settings.isRemotePaired) {
+                OverlayForegroundService.startRemoteSession(appContext)
+            }
         }
     }
 
     fun uploadAdminImage(uri: Uri) {
         val current = uiState.value
-        if (current.role != RemoteRole.ADMIN || current.roomCode.isBlank()) {
-            errorMessageFlow.value = "Start an Admin session before uploading a remote image."
+        if (current.role != RemoteRole.ADMIN) {
+            errorMessageFlow.value = "Start an Admin session first."
             return
         }
         if (isUploadingFlow.value) return
@@ -210,26 +325,20 @@ class RemoteControlViewModel(
             try {
                 val encodedResult = imageStorage.encodeUriToRemoteBase64(uri)
                 encodedResult.onSuccess { (previewPath, timestamp, base64) ->
-                    val currentRoom = uiState.value.activeRoom
-                    val nextVersion = ((currentRoom?.imageVersion ?: 0L) + 1L).coerceAtLeast(1L)
-                    val keepActive = currentRoom?.overlayActive == true && currentRoom.isConnected
-
-                    val uploadResult = repository.uploadAdminImage(
-                        roomCode = current.roomCode,
+                    val keepActive = current.liveState.overlayActive && current.liveState.isConnected
+                    val pushResult = RemoteConnectionManager.pushAdminImage(
                         imageBase64 = base64,
-                        nextVersion = nextVersion,
                         keepOverlayActive = keepActive
                     )
-                    uploadResult.onSuccess {
+                    pushResult.onSuccess {
                         settingsRepository.setRemoteAdminImage(previewPath, timestamp)
-                        statusMessageFlow.value = if (keepActive) {
-                            "Image updated live on the Receiver screen."
-                        } else {
-                            "Image uploaded! Tap Display Image Now to show it on the Receiver."
+                        statusMessageFlow.value = when {
+                            keepActive -> "Image updated live on Receiver!"
+                            current.liveState.isConnected -> "Image sent! Tap Display Image Now to show it immediately."
+                            else -> "Image ready! It will sync automatically once Receiver connects."
                         }
                     }.onFailure { err ->
-                        errorMessageFlow.value = err.localizedMessage
-                            ?: "Could not sync image to Receiver."
+                        errorMessageFlow.value = err.localizedMessage ?: "Failed to send image to Receiver."
                     }
                 }.onFailure { err ->
                     errorMessageFlow.value = err.localizedMessage
@@ -243,14 +352,13 @@ class RemoteControlViewModel(
 
     fun toggleRemoteOverlay(show: Boolean) {
         val current = uiState.value
-        val room = current.activeRoom
-        if (current.role != RemoteRole.ADMIN || current.roomCode.isBlank()) return
-        if (room == null || !room.isConnected) {
-            errorMessageFlow.value = "Connect the Receiver phone with code ${current.roomCode} first."
+        if (current.role != RemoteRole.ADMIN) return
+        if (!current.liveState.isConnected) {
+            errorMessageFlow.value = "Connect the Receiver phone first before displaying the overlay."
             return
         }
-        if (show && !room.hasRemoteImage) {
-            errorMessageFlow.value = "Upload an image first before displaying it on the Receiver."
+        if (show && !current.liveState.hasImage && current.localAdminPreviewPath.isNullOrBlank()) {
+            errorMessageFlow.value = "Upload an image first before tapping Display Image Now."
             return
         }
         if (isTogglingFlow.value) return
@@ -259,16 +367,16 @@ class RemoteControlViewModel(
             isTogglingFlow.value = true
             errorMessageFlow.value = null
             try {
-                val result = repository.setOverlayActive(current.roomCode, show)
+                val result = RemoteConnectionManager.sendOverlayToggle(show)
                 result.onSuccess {
+                    val peer = current.liveState.peerDeviceName.ifBlank { "Receiver" }
                     statusMessageFlow.value = if (show) {
-                        "Image is now displayed on ${room.receiverDeviceName.ifBlank { "Receiver" }}."
+                        "Image displayed immediately on $peer!"
                     } else {
-                        "Overlay removed from ${room.receiverDeviceName.ifBlank { "Receiver" }}."
+                        "Overlay removed from $peer."
                     }
                 }.onFailure { err ->
-                    errorMessageFlow.value = err.localizedMessage
-                        ?: "Failed to send overlay command."
+                    errorMessageFlow.value = err.localizedMessage ?: "Could not send command to Receiver."
                 }
             } finally {
                 isTogglingFlow.value = false
@@ -278,48 +386,37 @@ class RemoteControlViewModel(
 
     fun logoutAndDisconnect() {
         viewModelScope.launch {
-            disconnectSessionNow(showUserMessage = true)
-        }
-    }
-
-    suspend fun disconnectSessionNow(showUserMessage: Boolean = false) {
-        withContext(NonCancellable) {
-            localDisconnectInProgress = true
-            isBusyFlow.value = true
-            errorMessageFlow.value = null
-            try {
-                val settings = settingsRepository.getCurrentSettings()
-                val code = settings.remoteRoomCode
-                onStopReceiverService()
-                if (code.isNotBlank()) {
-                    repository.disconnectRoom(code)
-                }
-                settingsRepository.clearRemoteSession()
-                imageStorage.clearRemoteCachedImages()
-                if (showUserMessage) {
-                    statusMessageFlow.value = "Logged out and disconnected. Connect again to pair devices."
-                }
-            } finally {
-                isBusyFlow.value = false
-                localDisconnectInProgress = false
-            }
-        }
-    }
-
-    private fun handleRemoteSessionEndedByPeer() {
-        if (localDisconnectInProgress) return
-        viewModelScope.launch {
             withContext(NonCancellable) {
-                onStopReceiverService()
-                settingsRepository.clearRemoteSession()
-                imageStorage.clearRemoteCachedImages()
-                statusMessageFlow.value = "Session ended by the other device. Connect again to pair."
+                isBusyFlow.value = true
+                errorMessageFlow.value = null
+                try {
+                    RemoteConnectionManager.logoutAndDisconnect()
+                    OverlayForegroundService.stopRemoteSession(appContext)
+                    settingsRepository.clearRemoteSession()
+                    imageStorage.clearRemoteCachedImages()
+                    statusMessageFlow.value = "Logged out and disconnected. Connect again to pair."
+                } finally {
+                    isBusyFlow.value = false
+                }
             }
         }
+    }
+
+    fun openBluetoothSettings() {
+        LocalNetworkHelper.openBluetoothSettings(appContext)
+    }
+
+    fun openWifiHotspotSettings() {
+        LocalNetworkHelper.openWifiOrHotspotSettings(appContext)
     }
 
     fun clearMessages() {
         statusMessageFlow.value = null
         errorMessageFlow.value = null
+    }
+
+    override fun onCleared() {
+        RemoteConnectionManager.stopDiscoveryScanner()
+        super.onCleared()
     }
 }
