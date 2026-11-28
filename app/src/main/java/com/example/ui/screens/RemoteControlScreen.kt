@@ -100,9 +100,13 @@ import com.example.remote.RemoteRole
 import com.example.remote.RemoteRoom
 import com.example.remote.RemoteRoomState
 import com.example.remote.attemptAutoSignIn
+import com.example.remote.checkPendingBrowserSignIn
+import com.example.remote.findActivity
 import com.example.remote.isFirebaseInitialized
+import com.example.remote.onGoogleBrowserSignInClicked
 import com.example.remote.onGoogleSignInClicked
 import com.example.remote.signOutGoogleAccount
+import kotlinx.coroutines.Job
 import com.example.service.OverlayForegroundService
 import com.example.ui.MainUiState
 import com.example.ui.RemoteControlUiState
@@ -127,42 +131,59 @@ fun RemoteControlAuthGate(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        CredentialManager.create(context.findActivity() ?: context)
+    }
 
-    var isAutoSigningIn by remember { mutableStateOf(currentUser == null) }
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
     var isManualSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         if (currentUser == null) {
-            attemptAutoSignIn(
+            checkPendingBrowserSignIn(
+                context = context,
+                scope = scope,
+                onAuthSuccess = {
+                    isManualSigningIn = false
+                    authError = null
+                },
+                onAuthError = { message ->
+                    isManualSigningIn = false
+                    authError = message
+                }
+            )
+            autoSignInJob = attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
                 onAuthSuccess = {
-                    isAutoSigningIn = false
                     authError = null
                 },
                 onUnauthenticated = {
-                    isAutoSigningIn = false
+                    // Silent background check finished; manual button remains ready
                 },
                 scope = scope
             )
-        } else {
-            isAutoSigningIn = false
         }
     }
 
     val firebaseReady = remember(appContext) { isFirebaseInitialized(appContext) }
     if (!firebaseReady || currentUser == null) {
         RemoteAuthPromptScreen(
-            isLoading = firebaseReady && (isAutoSigningIn || isManualSigningIn),
+            isLoading = isManualSigningIn,
             errorMessage = if (!firebaseReady) {
                 "Cloud pairing requires Firebase configuration (app/google-services.json) in this build. Local overlays and social media overlays continue working normally."
             } else {
                 authError
             },
             onSignInClick = {
-                if (!firebaseReady || isManualSigningIn) return@RemoteAuthPromptScreen
+                if (!firebaseReady) {
+                    onShowSnackbar("Firebase config (app/google-services.json) is missing in this build.")
+                    return@RemoteAuthPromptScreen
+                }
+                if (isManualSigningIn) return@RemoteAuthPromptScreen
+                autoSignInJob?.cancel()
+                autoSignInJob = null
                 isManualSigningIn = true
                 authError = null
                 onGoogleSignInClicked(
@@ -171,15 +192,43 @@ fun RemoteControlAuthGate(
                     onAuthSuccess = {
                         isManualSigningIn = false
                         authError = null
+                        onShowSnackbar("Signed in with Google!")
                     },
                     onAuthError = { message ->
                         isManualSigningIn = false
                         authError = message
+                        onShowSnackbar(message)
                     },
                     scope = scope,
                     onAuthCancelled = {
                         isManualSigningIn = false
+                        onShowSnackbar("Sign-in cancelled. Tap again or use Browser Sign-In below.")
                     }
+                )
+            },
+            onBrowserSignInClick = {
+                if (!firebaseReady) {
+                    onShowSnackbar("Firebase config (app/google-services.json) is missing in this build.")
+                    return@RemoteAuthPromptScreen
+                }
+                if (isManualSigningIn) return@RemoteAuthPromptScreen
+                autoSignInJob?.cancel()
+                autoSignInJob = null
+                isManualSigningIn = true
+                authError = null
+                onGoogleBrowserSignInClicked(
+                    context = context,
+                    onAuthSuccess = {
+                        isManualSigningIn = false
+                        authError = null
+                        onShowSnackbar("Signed in with Google!")
+                    },
+                    onAuthError = { message ->
+                        isManualSigningIn = false
+                        authError = message
+                        onShowSnackbar(message)
+                    },
+                    scope = scope
                 )
             },
             modifier = modifier
@@ -325,6 +374,7 @@ private fun RemoteAuthPromptScreen(
     isLoading: Boolean,
     errorMessage: String?,
     onSignInClick: () -> Unit,
+    onBrowserSignInClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -436,6 +486,27 @@ private fun RemoteAuthPromptScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = onBrowserSignInClick,
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("remote_google_browser_signin_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Link,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Sign in with Google in Browser",
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                     }
                 }
