@@ -6,8 +6,10 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.max
@@ -17,9 +19,13 @@ class LocalImageStorage(private val context: Context) {
 
     companion object {
         private const val IMAGE_DIR_NAME = "overlay_images"
+        private const val REMOTE_ADMIN_DIR_NAME = "remote_admin_images"
+        private const val REMOTE_RECEIVER_DIR_NAME = "remote_receiver_images"
         private const val IMAGE_PREFIX = "veilcast_overlay_"
         private const val LEGACY_IMAGE_FILE_NAME = "veilcast_overlay_image.png"
         private const val MAX_STORED_DIMENSION = 1440
+        private const val REMOTE_INITIAL_MAX_DIMENSION = 760
+        private const val REMOTE_MAX_BASE64_CHARS = 440_000
     }
 
     private fun imageDirectory(): File {
@@ -212,6 +218,104 @@ class LocalImageStorage(private val context: Context) {
             if (file.isFile && file.name != keepFileName) {
                 file.delete()
             }
+        }
+    }
+
+    suspend fun encodeUriToRemoteBase64(uri: Uri): Result<Triple<String, Long, String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val decoded = decodeBitmapReliably(uri)
+                    ?: error("Could not read selected image. Try another photo or use Files.")
+
+                var currentMaxDim = REMOTE_INITIAL_MAX_DIMENSION
+                var working = scaleDownIfNeeded(decoded, currentMaxDim)
+                if (working !== decoded) {
+                    decoded.recycle()
+                }
+
+                var finalBytes: ByteArray? = null
+                var finalBase64: String? = null
+
+                try {
+                    val qualitySteps = listOf(80, 68, 56, 45, 35)
+                    var attempt = 0
+                    while (attempt < 3 && finalBase64 == null) {
+                        for (q in qualitySteps) {
+                            val baos = ByteArrayOutputStream()
+                            working.compress(Bitmap.CompressFormat.JPEG, q, baos)
+                            val bytes = baos.toByteArray()
+                            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            if (b64.length <= REMOTE_MAX_BASE64_CHARS) {
+                                finalBytes = bytes
+                                finalBase64 = b64
+                                break
+                            }
+                        }
+                        if (finalBase64 == null) {
+                            currentMaxDim = (currentMaxDim * 0.72f).roundToInt().coerceAtLeast(320)
+                            val smaller = scaleDownIfNeeded(working, currentMaxDim)
+                            if (smaller !== working) {
+                                working.recycle()
+                                working = smaller
+                            }
+                        }
+                        attempt++
+                    }
+                } finally {
+                    if (!working.isRecycled) {
+                        working.recycle()
+                    }
+                }
+
+                val bytes = finalBytes
+                    ?: error("Image is too large to sync. Please pick a smaller image.")
+                val base64 = finalBase64
+                    ?: error("Image is too large to sync. Please pick a smaller image.")
+
+                val dir = File(context.filesDir, REMOTE_ADMIN_DIR_NAME).apply {
+                    if (!exists()) mkdirs()
+                }
+                val timestamp = System.currentTimeMillis()
+                val previewFile = File(dir, "remote_admin_${timestamp}.jpg")
+                FileOutputStream(previewFile).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name != previewFile.name) f.delete()
+                }
+
+                Triple(previewFile.absolutePath, timestamp, base64)
+            }
+        }
+
+    suspend fun saveRemoteBase64ToLocalFile(base64: String, version: Long): String? =
+        withContext(Dispatchers.IO) {
+            if (base64.isBlank()) return@withContext null
+            runCatching {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                if (bytes.isEmpty()) return@runCatching null
+                val dir = File(context.filesDir, REMOTE_RECEIVER_DIR_NAME).apply {
+                    if (!exists()) mkdirs()
+                }
+                val target = File(dir, "remote_overlay_v${version}.jpg")
+                if (!target.exists() || target.length() == 0L) {
+                    FileOutputStream(target).use { fos ->
+                        fos.write(bytes)
+                        fos.flush()
+                    }
+                }
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name != target.name) f.delete()
+                }
+                target.absolutePath
+            }.getOrNull()
+        }
+
+    suspend fun clearRemoteCachedImages() = withContext(Dispatchers.IO) {
+        listOf(REMOTE_ADMIN_DIR_NAME, REMOTE_RECEIVER_DIR_NAME).forEach { dirName ->
+            val dir = File(context.filesDir, dirName)
+            dir.listFiles()?.forEach { if (it.isFile) it.delete() }
         }
     }
 

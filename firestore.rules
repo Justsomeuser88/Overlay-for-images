@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 12 && id.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidRemoteRoom(data) {
+      return data.keys().hasAll([
+               'adminUid',
+               'adminDeviceName',
+               'receiverUid',
+               'receiverDeviceName',
+               'status',
+               'overlayActive',
+               'imageBase64',
+               'imageVersion',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'adminUid',
+               'adminDeviceName',
+               'receiverUid',
+               'receiverDeviceName',
+               'status',
+               'overlayActive',
+               'imageBase64',
+               'imageVersion',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             data.adminDeviceName is string && data.adminDeviceName.size() >= 1 && data.adminDeviceName.size() <= 80 &&
+             data.receiverUid is string && data.receiverUid.size() <= 128 &&
+             data.receiverDeviceName is string && data.receiverDeviceName.size() <= 80 &&
+             data.status is string && data.status in ['waiting', 'connected', 'disconnected'] &&
+             data.overlayActive is bool &&
+             data.imageBase64 is string && data.imageBase64.size() <= 500000 &&
+             data.imageVersion is int && data.imageVersion >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /remote_rooms/{roomId} {
+      // Single-document lookup: allowed when doc does not exist (clean not-found check), for room participants, or to join an open waiting room by exact pairing code
+      allow get: if isSignedIn() &&
+                    isValidRoomId(roomId) && (
+                      resource == null ||
+                      existing().adminUid == request.auth.uid ||
+                      existing().receiverUid == request.auth.uid ||
+                      (existing().status == 'waiting' && existing().receiverUid == '')
+                    );
+
+      // List queries: strictly scoped to rooms where the authenticated user is Admin or Receiver
+      allow list: if isSignedIn() && (
+                       resource.data.adminUid == request.auth.uid ||
+                       resource.data.receiverUid == request.auth.uid
+                     );
+
+      // Create: authenticated user initializes a new pairing room as Admin
+      allow create: if isSignedIn() &&
+                       isValidRoomId(roomId) &&
+                       isValidRemoteRoom(incoming()) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().receiverUid == '' &&
+                       incoming().receiverDeviceName == '' &&
+                       incoming().status == 'waiting' &&
+                       incoming().overlayActive == false &&
+                       incoming().imageVersion == 0;
+
+      // Update: action-based state machine with terminal 'disconnected' lock and immutable creator/timestamp fields
+      allow update: if isSignedIn() &&
+                       isValidRoomId(roomId) &&
+                       isValidRemoteRoom(incoming()) &&
+                       existing().status != 'disconnected' &&
+                       incoming().adminUid == existing().adminUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Receiver joins a waiting room using the pairing code
+                         (
+                           existing().status == 'waiting' &&
+                           existing().receiverUid == '' &&
+                           incoming().receiverUid == request.auth.uid &&
+                           incoming().status == 'connected' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'receiverUid',
+                             'receiverDeviceName',
+                             'status',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Admin uploads or updates the overlay image (while waiting or connected)
+                         (
+                           existing().adminUid == request.auth.uid &&
+                           incoming().receiverUid == existing().receiverUid &&
+                           incoming().status == existing().status &&
+                           incoming().imageVersion > existing().imageVersion &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'imageBase64',
+                             'imageVersion',
+                             'overlayActive',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Admin toggles immediate overlay display ON/OFF on connected Receiver
+                         (
+                           existing().adminUid == request.auth.uid &&
+                           existing().status == 'connected' &&
+                           incoming().receiverUid == existing().receiverUid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'overlayActive',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         // Action 4: Admin or Receiver explicitly logs out / disconnects the session
+                         (
+                           (existing().adminUid == request.auth.uid || existing().receiverUid == request.auth.uid) &&
+                           incoming().receiverUid == existing().receiverUid &&
+                           incoming().status == 'disconnected' &&
+                           incoming().overlayActive == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status',
+                             'overlayActive',
+                             'updatedAt'
+                           ])
+                         )
+                       );
+
+      // Delete: only the Admin who created the room can delete it
+      allow delete: if isSignedIn() &&
+                       isValidRoomId(roomId) &&
+                       existing().adminUid == request.auth.uid;
+    }
+  }
+}

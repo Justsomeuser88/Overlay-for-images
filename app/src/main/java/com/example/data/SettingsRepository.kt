@@ -40,11 +40,21 @@ class SettingsRepository(private val context: Context) {
         val IMAGE_FILE_PATH = stringPreferencesKey("image_file_path")
         val IMAGE_UPDATED_AT = longPreferencesKey("image_updated_at")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val REMOTE_ROLE = stringPreferencesKey("remote_role")
+        val REMOTE_ROOM_CODE = stringPreferencesKey("remote_room_code")
+        val REMOTE_ADMIN_IMAGE_PATH = stringPreferencesKey("remote_admin_image_path")
+        val REMOTE_ADMIN_IMAGE_UPDATED_AT = longPreferencesKey("remote_admin_image_updated_at")
     }
 
     val settingsFlow: Flow<OverlaySettings> = context.overlayPreferencesDataStore.data.map { prefs ->
         val rawPath = prefs[Keys.IMAGE_FILE_PATH]
         val validPath = if (!rawPath.isNullOrBlank() && File(rawPath).exists()) rawPath else null
+        val rawRemoteAdminPath = prefs[Keys.REMOTE_ADMIN_IMAGE_PATH]
+        val validRemoteAdminPath = if (!rawRemoteAdminPath.isNullOrBlank() && File(rawRemoteAdminPath).exists()) {
+            rawRemoteAdminPath
+        } else {
+            null
+        }
         OverlaySettings(
             masterEnabled = prefs[Keys.MASTER_ENABLED] ?: false,
             backgroundRunningEnabled = prefs[Keys.BACKGROUND_RUNNING] ?: true,
@@ -63,7 +73,11 @@ class SettingsRepository(private val context: Context) {
             facebookEnabled = prefs[Keys.FACEBOOK_ENABLED] ?: true,
             imageFilePath = validPath,
             imageUpdatedAt = prefs[Keys.IMAGE_UPDATED_AT] ?: 0L,
-            themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE])
+            themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE]),
+            remoteRole = com.example.remote.RemoteRole.fromName(prefs[Keys.REMOTE_ROLE]),
+            remoteRoomCode = prefs[Keys.REMOTE_ROOM_CODE] ?: "",
+            remoteAdminImagePath = validRemoteAdminPath,
+            remoteAdminImageUpdatedAt = prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] ?: 0L
         )
     }
 
@@ -162,14 +176,54 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setRemoteSession(role: com.example.remote.RemoteRole, roomCode: String) {
+        context.overlayPreferencesDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_ROLE] = role.name
+            prefs[Keys.REMOTE_ROOM_CODE] = roomCode
+        }
+    }
+
+    suspend fun setRemoteAdminImage(path: String?, updatedAt: Long) {
+        context.overlayPreferencesDataStore.edit { prefs ->
+            if (path.isNullOrBlank()) {
+                prefs.remove(Keys.REMOTE_ADMIN_IMAGE_PATH)
+                prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = 0L
+            } else {
+                prefs[Keys.REMOTE_ADMIN_IMAGE_PATH] = path
+                prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = updatedAt
+            }
+        }
+    }
+
+    suspend fun clearRemoteSession() {
+        context.overlayPreferencesDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_ROLE] = com.example.remote.RemoteRole.NONE.name
+            prefs[Keys.REMOTE_ROOM_CODE] = ""
+            prefs.remove(Keys.REMOTE_ADMIN_IMAGE_PATH)
+            prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = 0L
+        }
+    }
+
     suspend fun resetSettings(clearImage: Boolean) {
         context.overlayPreferencesDataStore.edit { prefs ->
             val preservedPath = prefs[Keys.IMAGE_FILE_PATH]
             val preservedUpdated = prefs[Keys.IMAGE_UPDATED_AT]
+            val preservedRemoteRole = prefs[Keys.REMOTE_ROLE]
+            val preservedRemoteCode = prefs[Keys.REMOTE_ROOM_CODE]
+            val preservedRemoteImg = prefs[Keys.REMOTE_ADMIN_IMAGE_PATH]
+            val preservedRemoteImgTs = prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT]
             prefs.clear()
             if (!clearImage && !preservedPath.isNullOrBlank()) {
                 prefs[Keys.IMAGE_FILE_PATH] = preservedPath
                 prefs[Keys.IMAGE_UPDATED_AT] = preservedUpdated ?: System.currentTimeMillis()
+            }
+            if (!preservedRemoteRole.isNullOrBlank() && !preservedRemoteCode.isNullOrBlank()) {
+                prefs[Keys.REMOTE_ROLE] = preservedRemoteRole
+                prefs[Keys.REMOTE_ROOM_CODE] = preservedRemoteCode
+                if (!preservedRemoteImg.isNullOrBlank()) {
+                    prefs[Keys.REMOTE_ADMIN_IMAGE_PATH] = preservedRemoteImg
+                    prefs[Keys.REMOTE_ADMIN_IMAGE_UPDATED_AT] = preservedRemoteImgTs ?: 0L
+                }
             }
         }
     }

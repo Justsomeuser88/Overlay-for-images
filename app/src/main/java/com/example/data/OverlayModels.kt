@@ -109,10 +109,17 @@ data class OverlaySettings(
     val facebookEnabled: Boolean = true,
     val imageFilePath: String? = null,
     val imageUpdatedAt: Long = 0L,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val remoteRole: com.example.remote.RemoteRole = com.example.remote.RemoteRole.NONE,
+    val remoteRoomCode: String = "",
+    val remoteAdminImagePath: String? = null,
+    val remoteAdminImageUpdatedAt: Long = 0L
 ) {
     val hasUploadedImage: Boolean
         get() = !imageFilePath.isNullOrBlank()
+
+    val isRemotePaired: Boolean
+        get() = remoteRole != com.example.remote.RemoteRole.NONE && remoteRoomCode.isNotBlank()
 
     fun isSocialAppEnabled(app: SocialApp): Boolean = when (app) {
         SocialApp.INSTAGRAM -> instagramEnabled
@@ -145,5 +152,10 @@ data class OverlayRuntimeState(
     val activeSocialApp: SocialApp? = null,
     val isPreviewActive: Boolean = false,
     val isPausedForSafety: Boolean = false,
-    val statusNote: String? = null
+    val statusNote: String? = null,
+    val isRemoteReceiverConnected: Boolean = false,
+    val isRemoteOverlayActive: Boolean = false,
+    val remotePeerName: String? = null,
+    val remoteDecodedImagePath: String? = null,
+    val remoteDecodedImageVersion: Long = 0L
 )

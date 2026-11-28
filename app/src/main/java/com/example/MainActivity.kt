@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -54,13 +56,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.remote.authStateFlow
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.PermissionPromptType
 import com.example.ui.screens.CustomizeScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.RemoteControlAuthGate
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.VeilCastTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 private enum class AppTab(
     val routeId: String,
@@ -69,6 +75,7 @@ private enum class AppTab(
     val unselectedIcon: ImageVector
 ) {
     DASHBOARD("dashboard", "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    REMOTE("remote", "Remote", Icons.Filled.Devices, Icons.Outlined.Devices),
     CUSTOMIZE("customize", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
@@ -99,6 +106,8 @@ private fun VeilCastApp(
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val currentUser by remember { Firebase.auth.authStateFlow() }
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
     // Refresh permissions & manage background-running lifecycle cleanly
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -260,6 +269,14 @@ private fun VeilCastApp(
                             modifier = contentModifier
                         )
 
+                        AppTab.REMOTE -> RemoteControlAuthGate(
+                            currentUser = currentUser,
+                            mainUiState = uiState,
+                            onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
+                            onShowSnackbar = viewModel::showMessage,
+                            modifier = contentModifier
+                        )
+
                         AppTab.CUSTOMIZE -> CustomizeScreen(
                             uiState = uiState,
                             onSetScheduledEnabled = viewModel::setScheduledPopupEnabled,
@@ -305,7 +322,7 @@ private fun VeilCastApp(
                 title = { Text("Allow Display Over Other Apps") },
                 text = {
                     Text(
-                        "VeilCast needs Android's \"Display over other apps\" permission to show your uploaded image as a scheduled pop-up and over Instagram, YouTube, or Facebook. You can revoke this permission anytime in Android Settings."
+                        "Overlay needs Android's \"Display over other apps\" permission to show your uploaded image as a scheduled pop-up, remote overlay, and over Instagram, YouTube, or Facebook. You can revoke this permission anytime in Android Settings."
                     )
                 },
                 confirmButton = {
@@ -330,7 +347,7 @@ private fun VeilCastApp(
                 title = { Text("Allow Usage Access") },
                 text = {
                     Text(
-                        "To detect when you open or leave Instagram, YouTube, or Facebook, Android requires \"Usage Access\" permission. VeilCast only checks which app is in the foreground and never reads or collects your content."
+                        "To detect when you open or leave Instagram, YouTube, or Facebook, Android requires \"Usage Access\" permission. Overlay only checks which app is in the foreground and never reads or collects your content."
                     )
                 },
                 confirmButton = {

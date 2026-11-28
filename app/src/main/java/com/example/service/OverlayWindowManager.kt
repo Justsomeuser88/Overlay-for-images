@@ -44,21 +44,24 @@ class OverlayWindowManager(
 
     fun showOrUpdate(
         settings: OverlaySettings,
-        badgeText: String? = null
+        badgeText: String? = null,
+        overrideImagePath: String? = null,
+        overrideUpdatedAt: Long = 0L
     ): Boolean {
         if (!PermissionHelper.canDrawOverlays(context)) {
             hide()
             return false
         }
-        val imagePath = settings.imageFilePath ?: run {
+        val imagePath = overrideImagePath ?: settings.imageFilePath ?: run {
             hide()
             return false
         }
+        val updatedAt = if (overrideImagePath != null) overrideUpdatedAt else settings.imageUpdatedAt
 
         val screenSize = getScreenDimensions()
         val bitmap = ensureBitmapLoaded(
             path = imagePath,
-            updatedAt = settings.imageUpdatedAt,
+            updatedAt = updatedAt,
             maxPx = min(screenSize.first, screenSize.second).coerceAtLeast(720)
         ) ?: run {
             hide()

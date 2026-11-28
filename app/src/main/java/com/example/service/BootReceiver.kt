@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.data.SettingsRepository
+import com.example.remote.RemoteRole
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,12 +27,18 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 val repo = SettingsRepository(appContext)
                 val settings = repo.getCurrentSettings()
-                if (settings.masterEnabled &&
+                val shouldResumeLocal = settings.masterEnabled &&
                     settings.backgroundRunningEnabled &&
                     settings.resumeOnBoot &&
                     settings.hasUploadedImage &&
                     PermissionHelper.canDrawOverlays(appContext)
-                ) {
+
+                val shouldResumeRemote = settings.remoteRole == RemoteRole.RECEIVER &&
+                    settings.remoteRoomCode.isNotBlank() &&
+                    Firebase.auth.currentUser != null &&
+                    PermissionHelper.canDrawOverlays(appContext)
+
+                if (shouldResumeLocal || shouldResumeRemote) {
                     runCatching {
                         OverlayForegroundService.startService(appContext)
                     }

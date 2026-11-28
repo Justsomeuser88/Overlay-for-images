@@ -12,9 +12,12 @@ import com.example.data.OverlaySettings
 import com.example.data.PermissionStatus
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
+import com.example.remote.RemoteRole
 import com.example.service.OverlayForegroundService
 import com.example.service.OverlayRuntimeHolder
 import com.example.service.PermissionHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -84,12 +87,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPermissions()
         viewModelScope.launch {
             val current = settingsRepository.getCurrentSettings()
+            val canDraw = PermissionHelper.canDrawOverlays(appContext)
             if (current.masterEnabled &&
                 current.hasUploadedImage &&
-                PermissionHelper.canDrawOverlays(appContext) &&
+                canDraw &&
                 !OverlayRuntimeHolder.state.value.isServiceRunning
             ) {
                 OverlayForegroundService.startService(appContext)
+            } else if (current.remoteRole == RemoteRole.RECEIVER &&
+                current.remoteRoomCode.isNotBlank() &&
+                Firebase.auth.currentUser != null &&
+                canDraw
+            ) {
+                OverlayForegroundService.startRemoteReceiver(appContext)
             }
         }
     }
@@ -139,7 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Must not start displaying anything until user uploads an image
             if (!settings.hasUploadedImage) {
-                snackbarFlow.value = "Upload an image first before turning VeilCast ON."
+                snackbarFlow.value = "Upload an image first before turning Overlay ON."
                 return@launch
             }
 
@@ -154,7 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (settings.anySocialAppEnabled && !perms.hasUsageAccess) {
                 snackbarFlow.value = "Scheduled pop-ups started. Grant Usage Access to enable Instagram, YouTube & Facebook overlays."
             } else {
-                snackbarFlow.value = "VeilCast is active."
+                snackbarFlow.value = "Overlay is active."
             }
         }
     }

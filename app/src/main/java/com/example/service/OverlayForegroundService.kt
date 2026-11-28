@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -20,12 +21,20 @@ import com.example.data.LocalImageStorage
 import com.example.data.OverlaySettings
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
+import com.example.remote.RemoteControlRepository
+import com.example.remote.RemoteRole
+import com.example.remote.RemoteRoom
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -37,7 +46,10 @@ class OverlayForegroundService : Service() {
         const val ACTION_STOP = "com.example.service.ACTION_STOP"
         const val ACTION_PREVIEW = "com.example.service.ACTION_PREVIEW"
         const val ACTION_PAUSE_MINIMIZED = "com.example.service.ACTION_PAUSE_MINIMIZED"
+        const val ACTION_SYNC_REMOTE = "com.example.service.ACTION_SYNC_REMOTE"
+        const val ACTION_STOP_REMOTE = "com.example.service.ACTION_STOP_REMOTE"
 
+        private const val TAG = "OverlayService"
         private const val CHANNEL_ID = "veilcast_overlay_service_channel"
         private const val NOTIFICATION_ID = 4102
         private const val PREVIEW_DURATION_SEC = 5
@@ -69,6 +81,20 @@ class OverlayForegroundService : Service() {
             }
             runCatching { context.startService(intent) }
         }
+
+        fun startRemoteReceiver(context: Context) {
+            val intent = Intent(context, OverlayForegroundService::class.java).apply {
+                action = ACTION_SYNC_REMOTE
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopRemoteReceiver(context: Context) {
+            val intent = Intent(context, OverlayForegroundService::class.java).apply {
+                action = ACTION_STOP_REMOTE
+            }
+            runCatching { context.startService(intent) }
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -77,17 +103,28 @@ class OverlayForegroundService : Service() {
     private lateinit var imageStorage: LocalImageStorage
     private lateinit var overlayWindowManager: OverlayWindowManager
     private lateinit var foregroundAppMonitor: ForegroundAppMonitor
+    private lateinit var remoteRepository: RemoteControlRepository
 
     private var currentSettings: OverlaySettings = OverlaySettings()
     private var settingsObserverJob: Job? = null
     private var engineLoopJob: Job? = null
     private var previewJob: Job? = null
+    private var remoteObserverJob: Job? = null
+    private var observedRemoteRoomCode: String? = null
 
     private var nextPopupAtElapsedMs: Long = 0L
     private var popupEndAtElapsedMs: Long = 0L
     private var scheduledPopupShowing: Boolean = false
     private var activeSocialApp: SocialApp? = null
     private var isPreviewRunning: Boolean = false
+
+    // Remote Receiver live state
+    private var remoteRoomActive: Boolean = false
+    private var remoteOverlayCommanded: Boolean = false
+    private var remotePeerName: String? = null
+    private var remoteDecodedImagePath: String? = null
+    private var remoteDecodedImageVersion: Long = 0L
+
     private var lastNotificationUpdateMs: Long = 0L
     private var lastNotificationText: String = ""
 
@@ -97,6 +134,7 @@ class OverlayForegroundService : Service() {
         imageStorage = LocalImageStorage(applicationContext)
         overlayWindowManager = OverlayWindowManager(applicationContext, imageStorage)
         foregroundAppMonitor = ForegroundAppMonitor(applicationContext)
+        remoteRepository = RemoteControlRepository(applicationContext)
         createNotificationChannel()
     }
 
@@ -107,13 +145,46 @@ class OverlayForegroundService : Service() {
             ACTION_STOP -> {
                 serviceScope.launch {
                     settingsRepository.setMasterEnabled(false)
-                    shutdownCompletely()
+                    val latest = settingsRepository.getCurrentSettings()
+                    currentSettings = latest
+                    if (!shouldRunRemoteReceiver(latest)) {
+                        shutdownCompletely()
+                    } else {
+                        scheduledPopupShowing = false
+                        activeSocialApp = null
+                        nextPopupAtElapsedMs = 0L
+                        refreshOverlayRendering(forceNotificationUpdate = true)
+                    }
+                }
+                return START_NOT_STICKY
+            }
+
+            ACTION_STOP_REMOTE -> {
+                stopRemoteObservation()
+                serviceScope.launch {
+                    val latest = settingsRepository.getCurrentSettings()
+                    currentSettings = latest
+                    if (!shouldRunLocalEngine(latest) && !isPreviewRunning) {
+                        shutdownCompletely()
+                    } else {
+                        refreshOverlayRendering(forceNotificationUpdate = true)
+                    }
                 }
                 return START_NOT_STICKY
             }
 
             ACTION_PAUSE_MINIMIZED -> {
-                shutdownCompletely(clearMasterFlag = false)
+                serviceScope.launch {
+                    val latest = settingsRepository.getCurrentSettings()
+                    currentSettings = latest
+                    if (!shouldRunRemoteReceiver(latest)) {
+                        shutdownCompletely()
+                    } else {
+                        scheduledPopupShowing = false
+                        activeSocialApp = null
+                        refreshOverlayRendering(forceNotificationUpdate = true)
+                    }
+                }
                 return START_NOT_STICKY
             }
 
@@ -121,6 +192,12 @@ class OverlayForegroundService : Service() {
                 promoteToForeground("Showing 5-second overlay preview")
                 startPreviewOverlay()
                 return START_NOT_STICKY
+            }
+
+            ACTION_SYNC_REMOTE -> {
+                promoteToForeground("Remote overlay receiver active")
+                ensureEngineStarted()
+                return START_STICKY
             }
 
             else -> {
@@ -131,6 +208,14 @@ class OverlayForegroundService : Service() {
         }
     }
 
+    private fun shouldRunLocalEngine(settings: OverlaySettings): Boolean =
+        settings.masterEnabled && settings.hasUploadedImage
+
+    private fun shouldRunRemoteReceiver(settings: OverlaySettings): Boolean =
+        settings.remoteRole == RemoteRole.RECEIVER &&
+            settings.remoteRoomCode.isNotBlank() &&
+            Firebase.auth.currentUser != null
+
     private fun ensureEngineStarted() {
         if (settingsObserverJob?.isActive != true) {
             settingsObserverJob = serviceScope.launch {
@@ -139,16 +224,24 @@ class OverlayForegroundService : Service() {
                     val previousScheduledEnabled = currentSettings.scheduledPopupEnabled
                     currentSettings = updated
 
-                    if (!updated.masterEnabled || !updated.hasUploadedImage) {
+                    val runLocal = shouldRunLocalEngine(updated)
+                    val runRemote = shouldRunRemoteReceiver(updated)
+
+                    if (runRemote) {
+                        ensureRemoteObservation(updated.remoteRoomCode)
+                    } else {
+                        stopRemoteObservation()
+                    }
+
+                    if (!runLocal && !runRemote) {
                         if (!isPreviewRunning) {
-                            shutdownCompletely(clearMasterFlag = false)
+                            shutdownCompletely()
                         }
                         return@collectLatest
                     }
 
-                    // Adjust deadline gracefully without restarting timer unnecessarily
                     val now = SystemClock.elapsedRealtime()
-                    if (!updated.scheduledPopupEnabled) {
+                    if (!runLocal || !updated.scheduledPopupEnabled) {
                         scheduledPopupShowing = false
                         nextPopupAtElapsedMs = 0L
                     } else if (!previousScheduledEnabled || nextPopupAtElapsedMs == 0L) {
@@ -160,7 +253,6 @@ class OverlayForegroundService : Service() {
                         }
                     }
 
-                    // Re-render immediately if an overlay is currently visible
                     refreshOverlayRendering(forceNotificationUpdate = true)
                 }
             }
@@ -170,14 +262,21 @@ class OverlayForegroundService : Service() {
             engineLoopJob = serviceScope.launch {
                 val initialSettings = settingsRepository.getCurrentSettings()
                 currentSettings = initialSettings
-                if (!initialSettings.masterEnabled || !initialSettings.hasUploadedImage) {
+                val runLocal = shouldRunLocalEngine(initialSettings)
+                val runRemote = shouldRunRemoteReceiver(initialSettings)
+
+                if (runRemote) {
+                    ensureRemoteObservation(initialSettings.remoteRoomCode)
+                }
+
+                if (!runLocal && !runRemote) {
                     if (!isPreviewRunning) {
-                        shutdownCompletely(clearMasterFlag = false)
+                        shutdownCompletely()
                     }
                     return@launch
                 }
 
-                if (initialSettings.scheduledPopupEnabled && nextPopupAtElapsedMs == 0L) {
+                if (runLocal && initialSettings.scheduledPopupEnabled && nextPopupAtElapsedMs == 0L) {
                     nextPopupAtElapsedMs =
                         SystemClock.elapsedRealtime() + initialSettings.intervalMinutes * 60_000L
                 }
@@ -192,11 +291,112 @@ class OverlayForegroundService : Service() {
         }
     }
 
+    private fun ensureRemoteObservation(roomCode: String) {
+        if (observedRemoteRoomCode == roomCode && remoteObserverJob?.isActive == true) return
+        stopRemoteObservation()
+
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) return
+
+        observedRemoteRoomCode = roomCode
+        remoteObserverJob = serviceScope.launch {
+            remoteRepository.observeRoom(roomCode)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Remote room listener error", firestoreError ?: error)
+                    remoteRoomActive = false
+                    remoteOverlayCommanded = false
+                    refreshOverlayRendering(forceNotificationUpdate = true)
+                }
+                .collectLatest { room ->
+                    handleRemoteRoomSnapshot(room)
+                }
+        }
+    }
+
+    private suspend fun handleRemoteRoomSnapshot(room: RemoteRoom?) {
+        if (room == null || room.isDisconnected) {
+            remoteRoomActive = false
+            remoteOverlayCommanded = false
+            remotePeerName = null
+            remoteDecodedImagePath = null
+            remoteDecodedImageVersion = 0L
+            overlayWindowManager.hide()
+            settingsRepository.clearRemoteSession()
+            imageStorage.clearRemoteCachedImages()
+            stopRemoteObservation()
+            if (!shouldRunLocalEngine(currentSettings) && !isPreviewRunning) {
+                shutdownCompletely()
+            } else {
+                refreshOverlayRendering(forceNotificationUpdate = true)
+            }
+            return
+        }
+
+        remoteRoomActive = room.isConnected
+        remotePeerName = room.adminDeviceName.ifBlank { "Admin Device" }
+
+        if (room.hasRemoteImage &&
+            (room.imageVersion != remoteDecodedImageVersion || remoteDecodedImagePath == null)
+        ) {
+            val savedPath = imageStorage.saveRemoteBase64ToLocalFile(
+                base64 = room.imageBase64,
+                version = room.imageVersion
+            )
+            if (savedPath != null) {
+                remoteDecodedImagePath = savedPath
+                remoteDecodedImageVersion = room.imageVersion
+            }
+        }
+
+        remoteOverlayCommanded = room.isConnected && room.overlayActive && remoteDecodedImagePath != null
+
+        OverlayRuntimeHolder.update {
+            it.copy(
+                isServiceRunning = true,
+                isRemoteReceiverConnected = remoteRoomActive,
+                isRemoteOverlayActive = remoteOverlayCommanded,
+                remotePeerName = remotePeerName,
+                remoteDecodedImagePath = remoteDecodedImagePath,
+                remoteDecodedImageVersion = remoteDecodedImageVersion
+            )
+        }
+
+        // Immediately reflect Admin's show/remove command on screen
+        refreshOverlayRendering(forceNotificationUpdate = true)
+    }
+
+    private fun stopRemoteObservation() {
+        remoteObserverJob?.cancel()
+        remoteObserverJob = null
+        observedRemoteRoomCode = null
+        remoteRoomActive = false
+        remoteOverlayCommanded = false
+        remotePeerName = null
+        remoteDecodedImagePath = null
+        remoteDecodedImageVersion = 0L
+        OverlayRuntimeHolder.update {
+            it.copy(
+                isRemoteReceiverConnected = false,
+                isRemoteOverlayActive = false,
+                remotePeerName = null,
+                remoteDecodedImagePath = null,
+                remoteDecodedImageVersion = 0L
+            )
+        }
+    }
+
     private fun tickEngine() {
         val settings = currentSettings
-        if (!settings.masterEnabled || !settings.hasUploadedImage) {
+        val runLocal = shouldRunLocalEngine(settings)
+        val runRemote = shouldRunRemoteReceiver(settings)
+
+        if (!runLocal && !runRemote) {
             if (!isPreviewRunning) {
-                shutdownCompletely(clearMasterFlag = false)
+                shutdownCompletely()
             }
             return
         }
@@ -219,8 +419,8 @@ class OverlayForegroundService : Service() {
         val foregroundPkg = foregroundAppMonitor.detectCurrentForegroundPackage()
         val safeToDraw = foregroundAppMonitor.isSafeToDisplayOverlay(foregroundPkg)
 
-        // 1. Update scheduled pop-up state machine
-        if (settings.scheduledPopupEnabled) {
+        // 1. Local scheduled pop-up state machine
+        if (runLocal && settings.scheduledPopupEnabled) {
             if (scheduledPopupShowing) {
                 if (now >= popupEndAtElapsedMs) {
                     scheduledPopupShowing = false
@@ -239,8 +439,8 @@ class OverlayForegroundService : Service() {
             nextPopupAtElapsedMs = 0L
         }
 
-        // 2. Update social media foreground detection
-        val detectedSocial = if (safeToDraw && settings.anySocialAppEnabled) {
+        // 2. Local social media foreground detection
+        val detectedSocial = if (runLocal && safeToDraw && settings.anySocialAppEnabled) {
             val app = foregroundAppMonitor.detectSocialApp(foregroundPkg)
             if (app != null && settings.isSocialAppEnabled(app)) app else null
         } else {
@@ -275,7 +475,24 @@ class OverlayForegroundService : Service() {
         val settings = currentSettings
         val now = SystemClock.elapsedRealtime()
 
+        val foregroundPkg = foregroundAppMonitor.detectCurrentForegroundPackage()
+        if (!foregroundAppMonitor.isSafeToDisplayOverlay(foregroundPkg)) {
+            overlayWindowManager.hide()
+            return
+        }
+
         when {
+            // Highest priority: Real-time remote command from paired Admin device
+            remoteOverlayCommanded && remoteDecodedImagePath != null -> {
+                val badge = if (settings.showCountdownBadge) "Remote" else null
+                overlayWindowManager.showOrUpdate(
+                    settings = settings,
+                    badgeText = badge,
+                    overrideImagePath = remoteDecodedImagePath,
+                    overrideUpdatedAt = remoteDecodedImageVersion
+                )
+            }
+
             scheduledPopupShowing -> {
                 val remainingSec = ((popupEndAtElapsedMs - now + 999L) / 1_000L)
                     .toInt()
@@ -306,8 +523,8 @@ class OverlayForegroundService : Service() {
             currentSettings = latest
             if (!latest.hasUploadedImage || !PermissionHelper.canDrawOverlays(this@OverlayForegroundService)) {
                 isPreviewRunning = false
-                if (!latest.masterEnabled) {
-                    shutdownCompletely(clearMasterFlag = false)
+                if (!shouldRunLocalEngine(latest) && !shouldRunRemoteReceiver(latest)) {
+                    shutdownCompletely()
                 }
                 return@launch
             }
@@ -330,8 +547,8 @@ class OverlayForegroundService : Service() {
 
             val afterSettings = settingsRepository.getCurrentSettings()
             currentSettings = afterSettings
-            if (!afterSettings.masterEnabled) {
-                shutdownCompletely(clearMasterFlag = false)
+            if (!shouldRunLocalEngine(afterSettings) && !shouldRunRemoteReceiver(afterSettings)) {
+                shutdownCompletely()
             } else {
                 ensureEngineStarted()
                 refreshOverlayRendering(forceNotificationUpdate = true)
@@ -349,7 +566,11 @@ class OverlayForegroundService : Service() {
         } else {
             0
         }
-        val nextRemaining = if (currentSettings.scheduledPopupEnabled && !scheduledPopupShowing && nextPopupAtElapsedMs > now) {
+        val nextRemaining = if (shouldRunLocalEngine(currentSettings) &&
+            currentSettings.scheduledPopupEnabled &&
+            !scheduledPopupShowing &&
+            nextPopupAtElapsedMs > now
+        ) {
             ((nextPopupAtElapsedMs - now + 999L) / 1_000L).toInt().coerceAtLeast(0)
         } else {
             0
@@ -364,7 +585,12 @@ class OverlayForegroundService : Service() {
                 activeSocialApp = activeSocialApp,
                 isPreviewActive = isPreviewRunning,
                 isPausedForSafety = !safeToDraw,
-                statusNote = if (!safeToDraw) "Paused for phone call, lockscreen, or system dialog" else null
+                statusNote = if (!safeToDraw) "Paused for phone call, lockscreen, or system dialog" else null,
+                isRemoteReceiverConnected = remoteRoomActive,
+                isRemoteOverlayActive = remoteOverlayCommanded && safeToDraw,
+                remotePeerName = remotePeerName,
+                remoteDecodedImagePath = remoteDecodedImagePath,
+                remoteDecodedImageVersion = remoteDecodedImageVersion
             )
         }
 
@@ -377,9 +603,14 @@ class OverlayForegroundService : Service() {
         val text = when {
             isPreviewRunning -> "Showing 5-second overlay preview"
             state.isPausedForSafety -> "Paused safely during call or system dialog"
+            state.isRemoteOverlayActive -> "Showing remote overlay from ${state.remotePeerName ?: "Admin"}"
             state.isScheduledPopupActive -> "Displaying scheduled pop-up (${state.scheduledPopupRemainingSec}s left)"
             state.activeSocialApp != null -> "Overlay active over ${state.activeSocialApp.displayName}"
-            currentSettings.scheduledPopupEnabled -> {
+            state.isRemoteReceiverConnected -> {
+                val peer = state.remotePeerName ?: "Admin"
+                "Connected to $peer • Ready for instant remote overlay"
+            }
+            shouldRunLocalEngine(currentSettings) && currentSettings.scheduledPopupEnabled -> {
                 val mins = state.nextPopupRemainingSec / 60
                 val secs = state.nextPopupRemainingSec % 60
                 val formatted = String.format("%d:%02d", mins, secs)
@@ -390,7 +621,6 @@ class OverlayForegroundService : Service() {
                     "Next pop-up in $formatted"
                 }
             }
-
             else -> {
                 val apps = currentSettings.enabledSocialApps.joinToString(", ") { it.displayName }
                 if (apps.isNotEmpty()) "Watching $apps for overlays" else "Overlay service standing by"
@@ -405,10 +635,11 @@ class OverlayForegroundService : Service() {
         }
     }
 
-    private fun shutdownCompletely(clearMasterFlag: Boolean = false) {
+    private fun shutdownCompletely() {
         previewJob?.cancel()
         engineLoopJob?.cancel()
         settingsObserverJob?.cancel()
+        stopRemoteObservation()
         isPreviewRunning = false
         scheduledPopupShowing = false
         activeSocialApp = null
@@ -417,14 +648,12 @@ class OverlayForegroundService : Service() {
         foregroundAppMonitor.reset()
         overlayWindowManager.hide()
         OverlayRuntimeHolder.reset()
-        if (clearMasterFlag) {
-            serviceScope.launch { settingsRepository.setMasterEnabled(false) }
-        }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        remoteObserverJob?.cancel()
         overlayWindowManager.release()
         OverlayRuntimeHolder.reset()
         serviceScope.cancel()

@@ -174,7 +174,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "VeilCast uses Android's permitted floating overlay window and Usage Access. Use Overlay Studio to align size and vertical position cleanly over Reels, Shorts, and video thumbnails without reading your private screen content.",
+                                text = "Overlay uses Android's permitted floating overlay window and Usage Access. Use Studio to align size and vertical position cleanly over Reels, Shorts, and video thumbnails without reading your private screen content.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -232,7 +232,7 @@ fun SettingsScreen(
                     PermissionActionRow(
                         icon = Icons.Filled.BatteryChargingFull,
                         title = "Battery Optimization",
-                        description = "Optional: exclude VeilCast if your device pauses background timers.",
+                        description = "Optional: exclude Overlay if your device pauses background timers or remote listeners.",
                         isGranted = perms.isIgnoringBatteryOptimizations,
                         actionLabel = "Open",
                         testTag = "settings_perm_battery",
@@ -349,7 +349,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Your image stays stored privately on this device. VeilCast never uploads files, captures screenshots, or blocks touches. Overlays automatically pause during phone calls, lockscreen, and system permission dialogs.",
+                            text = "Your local overlay images stay stored privately on this device. Remote Control images are synced only between explicitly paired Admin and Receiver devices. Overlays never capture screenshots or block touches, and automatically pause during calls, lockscreen, and system dialogs.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

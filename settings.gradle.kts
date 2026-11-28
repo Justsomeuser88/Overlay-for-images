@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "VeilCast"
+rootProject.name = "Overlay"
 
 include(":app")

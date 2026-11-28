@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "RemoteRoom": {
+      "title": "RemoteRoom",
+      "description": "A paired remote overlay control session between an Admin device and a Receiver device.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the Admin device owner."
+        },
+        "adminDeviceName": {
+          "type": "string",
+          "description": "Human-readable model name of the Admin device."
+        },
+        "receiverUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the connected Receiver device, or empty string while waiting."
+        },
+        "receiverDeviceName": {
+          "type": "string",
+          "description": "Human-readable model name of the connected Receiver device, or empty string while waiting."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "connected", "disconnected"],
+          "description": "Lifecycle state of the pairing session."
+        },
+        "overlayActive": {
+          "type": "boolean",
+          "description": "Whether the Admin is currently commanding the Receiver to display the overlay image."
+        },
+        "imageBase64": {
+          "type": "string",
+          "description": "Compressed Base64-encoded JPEG image uploaded by the Admin (max 500,000 characters), or empty string if not uploaded yet."
+        },
+        "imageVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing version counter incremented each time Admin uploads a new image."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created (clients must submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last room update (clients must submit FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "adminUid",
+        "adminDeviceName",
+        "receiverUid",
+        "receiverDeviceName",
+        "status",
+        "overlayActive",
+        "imageBase64",
+        "imageVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/remote_rooms/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/RemoteRoom"
+      },
+      "description": "Stores active and historical paired Admin/Receiver remote overlay control rooms keyed by a 6-character pairing code."
+    }
+  }
+}
