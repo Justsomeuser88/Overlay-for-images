@@ -13,11 +13,10 @@ import com.example.data.PermissionStatus
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
 import com.example.remote.RemoteRole
+import com.example.remote.safeCurrentFirebaseUser
 import com.example.service.OverlayForegroundService
 import com.example.service.OverlayRuntimeHolder
 import com.example.service.PermissionHelper
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -96,7 +95,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 OverlayForegroundService.startService(appContext)
             } else if (current.remoteRole == RemoteRole.RECEIVER &&
                 current.remoteRoomCode.isNotBlank() &&
-                Firebase.auth.currentUser != null &&
+                safeCurrentFirebaseUser(appContext) != null &&
                 canDraw
             ) {
                 OverlayForegroundService.startRemoteReceiver(appContext)
@@ -158,8 +157,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val started = OverlayForegroundService.startService(appContext)
+            if (!started) {
+                settingsRepository.setMasterEnabled(false)
+                snackbarFlow.value = "Could not start background overlay service. Please allow notifications & overlay permission and try again."
+                return@launch
+            }
             settingsRepository.setMasterEnabled(true)
-            OverlayForegroundService.startService(appContext)
 
             if (settings.anySocialAppEnabled && !perms.hasUsageAccess) {
                 snackbarFlow.value = "Scheduled pop-ups started. Grant Usage Access to enable Instagram, YouTube & Facebook overlays."
@@ -182,8 +186,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     promptFlow.value = PermissionPromptType.OVERLAY_REQUIRED
                 }
                 else -> {
-                    OverlayForegroundService.triggerPreview(appContext)
-                    snackbarFlow.value = "Displaying 5-second live overlay preview."
+                    val started = OverlayForegroundService.triggerPreview(appContext)
+                    snackbarFlow.value = if (started) {
+                        "Displaying 5-second live overlay preview."
+                    } else {
+                        "Could not launch preview overlay right now. Please try again."
+                    }
                 }
             }
         }

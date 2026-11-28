@@ -42,10 +42,14 @@ class ForegroundAppMonitor(private val context: Context) {
     }
 
     fun isSafeToDisplayOverlay(foregroundPackage: String?): Boolean {
-        if (powerManager?.isInteractive == false) return false
-        if (keyguardManager?.isKeyguardLocked == true) return false
+        val interactive = runCatching { powerManager?.isInteractive != false }.getOrDefault(true)
+        if (!interactive) return false
 
-        val audioMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        val locked = runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
+        if (locked) return false
+
+        val audioMode = runCatching { audioManager?.mode ?: AudioManager.MODE_NORMAL }
+            .getOrDefault(AudioManager.MODE_NORMAL)
         if (audioMode == AudioManager.MODE_IN_CALL ||
             audioMode == AudioManager.MODE_RINGTONE ||
             audioMode == AudioManager.MODE_IN_COMMUNICATION

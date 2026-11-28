@@ -87,11 +87,22 @@ fun VeilCastTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity)?.window
-            if (window != null) {
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !useDarkTheme
-                    isAppearanceLightNavigationBars = !useDarkTheme
+            runCatching {
+                var ctx: android.content.Context? = view.context
+                var activity: Activity? = null
+                while (ctx is android.content.ContextWrapper) {
+                    if (ctx is Activity) {
+                        activity = ctx
+                        break
+                    }
+                    ctx = ctx.baseContext
+                }
+                val window = activity?.window
+                if (window != null) {
+                    WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = !useDarkTheme
+                        isAppearanceLightNavigationBars = !useDarkTheme
+                    }
                 }
             }
         }

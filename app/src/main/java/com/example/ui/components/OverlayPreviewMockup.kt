@@ -562,5 +562,5 @@ fun formatCountdownSeconds(totalSeconds: Int): String {
     val safe = totalSeconds.coerceAtLeast(0)
     val mins = safe / 60
     val secs = safe % 60
-    return String.format("%02d:%02d", mins, secs)
+    return String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
 }

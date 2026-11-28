@@ -16,12 +16,12 @@ import com.example.data.PermissionStatus
 object PermissionHelper {
 
     fun canDrawOverlays(context: Context): Boolean =
-        Settings.canDrawOverlays(context)
+        runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
     @Suppress("DEPRECATION")
-    fun hasUsageAccess(context: Context): Boolean {
+    fun hasUsageAccess(context: Context): Boolean = runCatching {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
-            ?: return false
+            ?: return@runCatching false
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             appOps.unsafeCheckOpNoThrow(
                 AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -35,11 +35,11 @@ object PermissionHelper {
                 context.packageName
             )
         }
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
+        mode == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
 
-    fun hasNotificationPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun hasNotificationPermission(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -47,13 +47,13 @@ object PermissionHelper {
         } else {
             true
         }
-    }
+    }.getOrDefault(true)
 
-    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            ?: return false
-        return powerManager.isIgnoringBatteryOptimizations(context.packageName)
-    }
+            ?: return@runCatching false
+        powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
 
     fun getStatus(context: Context): PermissionStatus = PermissionStatus(
         canDrawOverlays = canDrawOverlays(context),
@@ -102,7 +102,13 @@ object PermissionHelper {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
-        runCatching { context.startActivity(intent) }
+        runCatching { context.startActivity(intent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
     }
 
     fun openBatteryOptimizationSettings(context: Context) {

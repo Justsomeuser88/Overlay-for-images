@@ -100,6 +100,7 @@ import com.example.remote.RemoteRole
 import com.example.remote.RemoteRoom
 import com.example.remote.RemoteRoomState
 import com.example.remote.attemptAutoSignIn
+import com.example.remote.isFirebaseInitialized
 import com.example.remote.onGoogleSignInClicked
 import com.example.remote.signOutGoogleAccount
 import com.example.service.OverlayForegroundService
@@ -151,12 +152,17 @@ fun RemoteControlAuthGate(
         }
     }
 
-    if (currentUser == null) {
+    val firebaseReady = remember(appContext) { isFirebaseInitialized(appContext) }
+    if (!firebaseReady || currentUser == null) {
         RemoteAuthPromptScreen(
-            isLoading = isAutoSigningIn || isManualSigningIn,
-            errorMessage = authError,
+            isLoading = firebaseReady && (isAutoSigningIn || isManualSigningIn),
+            errorMessage = if (!firebaseReady) {
+                "Cloud pairing requires Firebase configuration (app/google-services.json) in this build. Local overlays and social media overlays continue working normally."
+            } else {
+                authError
+            },
             onSignInClick = {
-                if (isManualSigningIn) return@RemoteAuthPromptScreen
+                if (!firebaseReady || isManualSigningIn) return@RemoteAuthPromptScreen
                 isManualSigningIn = true
                 authError = null
                 onGoogleSignInClicked(
@@ -252,7 +258,10 @@ fun RemoteControlAuthGate(
         }
 
         val launchAdminGallery: () -> Unit = {
-            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+            val pickerAvailable = runCatching {
+                ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+            }.getOrDefault(false)
+            if (pickerAvailable) {
                 runCatching {
                     adminPhotoPicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -282,6 +291,7 @@ fun RemoteControlAuthGate(
             onLogoutAndDisconnect = remoteViewModel::logoutAndDisconnect,
             onSwitchGoogleAccount = {
                 signOutGoogleAccount(
+                    context = context,
                     credentialManager = credentialManager,
                     scope = scope,
                     beforeFirebaseSignOut = {
@@ -293,9 +303,16 @@ fun RemoteControlAuthGate(
                 )
             },
             onCopyCode = { code ->
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Overlay Pairing Code", code))
-                onShowSnackbar("Connection code $code copied.")
+                val copied = runCatching {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("Overlay Pairing Code", code))
+                    clipboard != null
+                }.getOrDefault(false)
+                if (copied) {
+                    onShowSnackbar("Connection code $code copied.")
+                } else {
+                    onShowSnackbar("Connection code: $code")
+                }
             },
             onOpenOverlayPermission = onOpenOverlayPermission,
             modifier = modifier

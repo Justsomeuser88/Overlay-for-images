@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -23,9 +24,37 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+/**
+ * Safely checks whether the default FirebaseApp is initialized without throwing
+ * IllegalStateException (e.g. when built without google-services.json).
+ */
+fun isFirebaseInitialized(context: Context): Boolean {
+    return runCatching {
+        if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+            true
+        } else {
+            FirebaseApp.initializeApp(context.applicationContext) != null
+        }
+    }.getOrDefault(false)
+}
+
+fun safeFirebaseAuth(context: Context): FirebaseAuth? {
+    if (!isFirebaseInitialized(context)) return null
+    return runCatching { Firebase.auth }.getOrNull()
+}
+
+fun safeCurrentFirebaseUser(context: Context): FirebaseUser? =
+    safeFirebaseAuth(context)?.currentUser
+
+fun safeAuthStateFlow(context: Context): Flow<FirebaseUser?> {
+    val auth = safeFirebaseAuth(context) ?: return flowOf(null)
+    return auth.authStateFlow()
+}
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -64,7 +93,12 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val auth = safeFirebaseAuth(context)
+    if (auth == null) {
+        onUnauthenticated()
+        return
+    }
+    if (auth.currentUser != null) {
         onAuthSuccess()
         return
     }
@@ -88,7 +122,7 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(
+                auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 onAuthSuccess()
@@ -110,9 +144,14 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    val auth = safeFirebaseAuth(context)
+    if (auth == null) {
+        onAuthError("Firebase is not configured in this build. Make sure app/google-services.json is included.")
+        return
+    }
     val clientId = resolveDefaultWebClientId(context)
     if (clientId == null) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -127,7 +166,7 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(
+                auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 onAuthSuccess()
@@ -146,6 +185,7 @@ fun onGoogleSignInClicked(
 
 // 3. Safe NonCancellable Sign-Out Flow
 fun signOutGoogleAccount(
+    context: Context,
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     beforeFirebaseSignOut: suspend () -> Unit = {},
@@ -163,7 +203,7 @@ fun signOutGoogleAccount(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                safeFirebaseAuth(context)?.signOut()
                 onSignOutComplete()
             }
         }

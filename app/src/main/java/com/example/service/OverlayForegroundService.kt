@@ -24,8 +24,8 @@ import com.example.data.SocialApp
 import com.example.remote.RemoteControlRepository
 import com.example.remote.RemoteRole
 import com.example.remote.RemoteRoom
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.example.remote.isFirebaseInitialized
+import com.example.remote.safeCurrentFirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class OverlayForegroundService : Service() {
 
@@ -54,46 +55,73 @@ class OverlayForegroundService : Service() {
         private const val NOTIFICATION_ID = 4102
         private const val PREVIEW_DURATION_SEC = 5
 
-        fun startService(context: Context) {
+        fun startService(context: Context): Boolean {
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_START
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { error ->
+                Log.w(TAG, "Unable to start foreground service: ${error.message}")
+                false
+            }
         }
 
         fun stopService(context: Context) {
+            if (!OverlayRuntimeHolder.state.value.isServiceRunning) return
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            runCatching { context.startService(intent) }
+            runCatching { context.startService(intent) }.onFailure {
+                runCatching { context.stopService(Intent(context, OverlayForegroundService::class.java)) }
+            }
         }
 
-        fun triggerPreview(context: Context) {
+        fun triggerPreview(context: Context): Boolean {
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_PREVIEW
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { error ->
+                Log.w(TAG, "Unable to start preview overlay service: ${error.message}")
+                false
+            }
         }
 
         fun pauseWhenMinimized(context: Context) {
+            if (!OverlayRuntimeHolder.state.value.isServiceRunning) return
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_PAUSE_MINIMIZED
             }
-            runCatching { context.startService(intent) }
+            runCatching { context.startService(intent) }.onFailure {
+                runCatching { context.stopService(Intent(context, OverlayForegroundService::class.java)) }
+            }
         }
 
-        fun startRemoteReceiver(context: Context) {
+        fun startRemoteReceiver(context: Context): Boolean {
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_SYNC_REMOTE
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { error ->
+                Log.w(TAG, "Unable to start remote receiver service: ${error.message}")
+                false
+            }
         }
 
         fun stopRemoteReceiver(context: Context) {
+            if (!OverlayRuntimeHolder.state.value.isServiceRunning) return
             val intent = Intent(context, OverlayForegroundService::class.java).apply {
                 action = ACTION_STOP_REMOTE
             }
-            runCatching { context.startService(intent) }
+            runCatching { context.startService(intent) }.onFailure {
+                runCatching { context.stopService(Intent(context, OverlayForegroundService::class.java)) }
+            }
         }
     }
 
@@ -103,9 +131,10 @@ class OverlayForegroundService : Service() {
     private lateinit var imageStorage: LocalImageStorage
     private lateinit var overlayWindowManager: OverlayWindowManager
     private lateinit var foregroundAppMonitor: ForegroundAppMonitor
-    private lateinit var remoteRepository: RemoteControlRepository
+    private var remoteRepository: RemoteControlRepository? = null
 
     private var currentSettings: OverlaySettings = OverlaySettings()
+    private var isForegroundPromoted: Boolean = false
     private var settingsObserverJob: Job? = null
     private var engineLoopJob: Job? = null
     private var previewJob: Job? = null
@@ -132,10 +161,16 @@ class OverlayForegroundService : Service() {
         super.onCreate()
         settingsRepository = SettingsRepository(applicationContext)
         imageStorage = LocalImageStorage(applicationContext)
-        overlayWindowManager = OverlayWindowManager(applicationContext, imageStorage)
+        // Pass Service context (not raw applicationContext) so WindowContext works cleanly on Android 7-17
+        overlayWindowManager = OverlayWindowManager(this, imageStorage)
         foregroundAppMonitor = ForegroundAppMonitor(applicationContext)
-        remoteRepository = RemoteControlRepository(applicationContext)
+        remoteRepository = createRemoteRepositorySafely()
         createNotificationChannel()
+    }
+
+    private fun createRemoteRepositorySafely(): RemoteControlRepository? {
+        if (!isFirebaseInitialized(applicationContext)) return null
+        return runCatching { RemoteControlRepository(applicationContext) }.getOrNull()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -189,19 +224,28 @@ class OverlayForegroundService : Service() {
             }
 
             ACTION_PREVIEW -> {
-                promoteToForeground("Showing 5-second overlay preview")
+                if (!promoteToForeground("Showing 5-second overlay preview")) {
+                    shutdownCompletely()
+                    return START_NOT_STICKY
+                }
                 startPreviewOverlay()
                 return START_NOT_STICKY
             }
 
             ACTION_SYNC_REMOTE -> {
-                promoteToForeground("Remote overlay receiver active")
+                if (!promoteToForeground("Remote overlay receiver active")) {
+                    shutdownCompletely()
+                    return START_NOT_STICKY
+                }
                 ensureEngineStarted()
                 return START_STICKY
             }
 
             else -> {
-                promoteToForeground("Overlay controller active")
+                if (!promoteToForeground("Overlay controller active")) {
+                    shutdownCompletely()
+                    return START_NOT_STICKY
+                }
                 ensureEngineStarted()
                 return START_STICKY
             }
@@ -214,7 +258,7 @@ class OverlayForegroundService : Service() {
     private fun shouldRunRemoteReceiver(settings: OverlaySettings): Boolean =
         settings.remoteRole == RemoteRole.RECEIVER &&
             settings.remoteRoomCode.isNotBlank() &&
-            Firebase.auth.currentUser != null
+            safeCurrentFirebaseUser(applicationContext) != null
 
     private fun ensureEngineStarted() {
         if (settingsObserverJob?.isActive != true) {
@@ -295,12 +339,15 @@ class OverlayForegroundService : Service() {
         if (observedRemoteRoomCode == roomCode && remoteObserverJob?.isActive == true) return
         stopRemoteObservation()
 
-        val uid = Firebase.auth.currentUser?.uid
+        val uid = safeCurrentFirebaseUser(applicationContext)?.uid
         if (uid.isNullOrBlank()) return
+
+        val repo = remoteRepository ?: createRemoteRepositorySafely().also { remoteRepository = it }
+            ?: return
 
         observedRemoteRoomCode = roomCode
         remoteObserverJob = serviceScope.launch {
-            remoteRepository.observeRoom(roomCode)
+            repo.observeRoom(roomCode)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -598,6 +645,7 @@ class OverlayForegroundService : Service() {
     }
 
     private fun updateNotificationIfNeeded(force: Boolean) {
+        if (!isForegroundPromoted) return
         val now = SystemClock.elapsedRealtime()
         val state = OverlayRuntimeHolder.state.value
         val text = when {
@@ -613,7 +661,7 @@ class OverlayForegroundService : Service() {
             shouldRunLocalEngine(currentSettings) && currentSettings.scheduledPopupEnabled -> {
                 val mins = state.nextPopupRemainingSec / 60
                 val secs = state.nextPopupRemainingSec % 60
-                val formatted = String.format("%d:%02d", mins, secs)
+                val formatted = String.format(Locale.US, "%d:%02d", mins, secs)
                 val socialCount = currentSettings.enabledSocialApps.size
                 if (socialCount > 0) {
                     "Next pop-up in $formatted • Watching $socialCount social apps"
@@ -630,8 +678,10 @@ class OverlayForegroundService : Service() {
         if (force || (text != lastNotificationText && now - lastNotificationUpdateMs >= 15_000L)) {
             lastNotificationText = text
             lastNotificationUpdateMs = now
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification(text))
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, buildNotification(text))
+            }
         }
     }
 
@@ -648,31 +698,45 @@ class OverlayForegroundService : Service() {
         foregroundAppMonitor.reset()
         overlayWindowManager.hide()
         OverlayRuntimeHolder.reset()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (isForegroundPromoted) {
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            isForegroundPromoted = false
+        }
         stopSelf()
     }
 
     override fun onDestroy() {
         remoteObserverJob?.cancel()
-        overlayWindowManager.release()
+        runCatching { overlayWindowManager.release() }
         OverlayRuntimeHolder.reset()
+        isForegroundPromoted = false
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun promoteToForeground(statusText: String) {
+    private fun promoteToForeground(statusText: String): Boolean {
         val notification = buildNotification(statusText)
         lastNotificationText = statusText
         lastNotificationUpdateMs = SystemClock.elapsedRealtime()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundPromoted = true
+            true
+        }.getOrElse { error ->
+            Log.e(TAG, "Failed to promote overlay service to foreground: ${error.message}")
+            isForegroundPromoted = false
+            false
         }
     }
 
@@ -715,16 +779,18 @@ class OverlayForegroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notification_channel_desc)
-                setShowBadge(false)
+            runCatching {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.notification_channel_desc)
+                    setShowBadge(false)
+                }
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.createNotificationChannel(channel)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
         }
     }
 }

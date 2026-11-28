@@ -6,9 +6,12 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.DisplayMetrics
+import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -24,11 +27,22 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class OverlayWindowManager(
-    private val context: Context,
+    baseContext: Context,
     private val imageStorage: LocalImageStorage
 ) {
-    private val windowManager: WindowManager =
-        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    companion object {
+        private const val TAG = "OverlayWindowManager"
+    }
+
+    // On Android 11-17 (API 30+), use an official WindowContext for TYPE_APPLICATION_OVERLAY
+    // so WindowManager.currentWindowMetrics and addView() never violate UI-context checks.
+    private val overlayContext: Context = createOverlayWindowContext(baseContext)
+
+    private val windowManager: WindowManager? =
+        runCatching {
+            overlayContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                ?: baseContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        }.getOrNull()
 
     private var rootContainer: FrameLayout? = null
     private var imageView: ImageView? = null
@@ -48,7 +62,8 @@ class OverlayWindowManager(
         overrideImagePath: String? = null,
         overrideUpdatedAt: Long = 0L
     ): Boolean {
-        if (!PermissionHelper.canDrawOverlays(context)) {
+        val wm = windowManager ?: return false
+        if (!PermissionHelper.canDrawOverlays(overlayContext)) {
             hide()
             return false
         }
@@ -72,14 +87,14 @@ class OverlayWindowManager(
         val cornerPx = dpToPx(settings.cornerRadiusDp.toFloat())
 
         if (rootContainer == null) {
-            val container = FrameLayout(context).apply {
+            val container = FrameLayout(overlayContext).apply {
                 clipToOutline = true
                 outlineProvider = roundedOutlineProvider(cornerPx)
                 elevation = dpToPx(12f)
-                alpha = settings.imageOpacity
+                alpha = settings.imageOpacity.coerceIn(0.15f, 1.0f)
             }
 
-            val img = ImageView(context).apply {
+            val img = ImageView(overlayContext).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -100,13 +115,14 @@ class OverlayWindowManager(
             container.addView(badge)
 
             return runCatching {
-                windowManager.addView(container, windowParams)
+                wm.addView(container, windowParams)
                 rootContainer = container
                 imageView = img
                 badgeView = badge
                 currentParams = windowParams
                 true
-            }.getOrElse {
+            }.getOrElse { error ->
+                Log.w(TAG, "Failed to attach overlay window: ${error.message}")
                 rootContainer = null
                 imageView = null
                 badgeView = null
@@ -115,17 +131,18 @@ class OverlayWindowManager(
             }
         } else {
             val container = rootContainer ?: return false
-            container.alpha = settings.imageOpacity
+            container.alpha = settings.imageOpacity.coerceIn(0.15f, 1.0f)
             container.outlineProvider = roundedOutlineProvider(cornerPx)
             container.invalidateOutline()
             imageView?.setImageBitmap(bitmap)
             updateBadgeText(badgeText)
 
             return runCatching {
-                windowManager.updateViewLayout(container, windowParams)
+                wm.updateViewLayout(container, windowParams)
                 currentParams = windowParams
                 true
-            }.getOrElse {
+            }.getOrElse { error ->
+                Log.w(TAG, "Failed to update overlay window: ${error.message}")
                 hide()
                 false
             }
@@ -144,10 +161,11 @@ class OverlayWindowManager(
 
     fun hide() {
         val container = rootContainer ?: return
+        imageView?.setImageDrawable(null)
         runCatching {
-            windowManager.removeViewImmediate(container)
+            windowManager?.removeViewImmediate(container)
         }.onFailure {
-            runCatching { windowManager.removeView(container) }
+            runCatching { windowManager?.removeView(container) }
         }
         rootContainer = null
         imageView = null
@@ -157,7 +175,8 @@ class OverlayWindowManager(
 
     fun release() {
         hide()
-        loadedBitmap?.recycle()
+        // Do not call Bitmap.recycle() manually while RenderThread may still finish a frame;
+        // clearing references allows ART GC to reclaim memory safely on Android 7-17.
         loadedBitmap = null
         loadedImagePath = null
         loadedImageTimestamp = 0L
@@ -170,8 +189,9 @@ class OverlayWindowManager(
         ) {
             return existing
         }
-        loadedBitmap?.recycle()
-        val freshlyLoaded = imageStorage.loadBitmapForOverlay(path, maxPx)
+        val freshlyLoaded = runCatching {
+            imageStorage.loadBitmapForOverlay(path, maxPx)
+        }.getOrNull()
         loadedBitmap = freshlyLoaded
         loadedImagePath = path
         loadedImageTimestamp = updatedAt
@@ -184,19 +204,25 @@ class OverlayWindowManager(
         screenWidth: Int,
         screenHeight: Int
     ): WindowManager.LayoutParams {
-        val targetWidth = (screenWidth * settings.imageSizeFraction)
-            .roundToInt()
-            .coerceIn(dpToPx(96f).roundToInt(), (screenWidth * 0.96f).roundToInt())
+        val safeScreenW = screenWidth.coerceAtLeast(320)
+        val safeScreenH = screenHeight.coerceAtLeast(480)
 
-        val aspectRatio = if (bitmap.width > 0) {
-            bitmap.height.toFloat() / bitmap.width.toFloat()
+        val minWidthPx = dpToPx(96f).roundToInt().coerceAtMost(safeScreenW)
+        val maxWidthPx = (safeScreenW * 0.96f).roundToInt().coerceAtLeast(minWidthPx)
+        val targetWidth = (safeScreenW * settings.imageSizeFraction)
+            .roundToInt()
+            .coerceIn(minWidthPx, maxWidthPx)
+
+        val aspectRatio = if (bitmap.width > 0 && bitmap.height > 0) {
+            (bitmap.height.toFloat() / bitmap.width.toFloat()).coerceIn(0.25f, 4.0f)
         } else {
             1f
         }
-        val maxAllowedHeight = (screenHeight * 0.68f).roundToInt()
+        val minHeightPx = dpToPx(72f).roundToInt().coerceAtMost(safeScreenH)
+        val maxAllowedHeight = (safeScreenH * 0.68f).roundToInt().coerceAtLeast(minHeightPx)
         val targetHeight = (targetWidth * aspectRatio)
             .roundToInt()
-            .coerceIn(dpToPx(72f).roundToInt(), maxAllowedHeight)
+            .coerceIn(minHeightPx, maxAllowedHeight)
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -226,8 +252,8 @@ class OverlayWindowManager(
             else -> 0
         }
 
-        val baseVerticalPx = (screenHeight * settings.imagePosition.defaultVerticalBias).roundToInt()
-        val customOffsetPx = (screenHeight * settings.verticalOffsetFraction).roundToInt()
+        val baseVerticalPx = (safeScreenH * settings.imagePosition.defaultVerticalBias).roundToInt()
+        val customOffsetPx = (safeScreenH * settings.verticalOffsetFraction).roundToInt()
         params.y = when (settings.imagePosition) {
             OverlayPosition.BOTTOM -> (baseVerticalPx - customOffsetPx).coerceAtLeast(dpToPx(24f).roundToInt())
             OverlayPosition.CENTER -> customOffsetPx
@@ -247,7 +273,7 @@ class OverlayWindowManager(
             setColor(Color.argb(195, 15, 23, 42))
             setStroke(dpToPx(1f).roundToInt(), Color.argb(120, 45, 212, 191))
         }
-        return TextView(context).apply {
+        return TextView(overlayContext).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -266,22 +292,70 @@ class OverlayWindowManager(
     private fun roundedOutlineProvider(radiusPx: Float): ViewOutlineProvider =
         object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                if (view.width > 0 && view.height > 0) {
+                    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                }
             }
         }
 
     private fun getScreenDimensions(): Pair<Int, Int> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            metrics.widthPixels to metrics.heightPixels
-        }
+        val fallbackMetrics = overlayContext.resources.displayMetrics
+        val fallbackW = fallbackMetrics.widthPixels.coerceAtLeast(320)
+        val fallbackH = fallbackMetrics.heightPixels.coerceAtLeast(480)
+        val wm = windowManager ?: return fallbackW to fallbackH
+
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.currentWindowMetrics.bounds
+                bounds.width().coerceAtLeast(320) to bounds.height().coerceAtLeast(480)
+            } else {
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay?.getRealMetrics(metrics)
+                if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                    metrics.widthPixels to metrics.heightPixels
+                } else {
+                    fallbackW to fallbackH
+                }
+            }
+        }.getOrElse { fallbackW to fallbackH }
     }
 
     private fun dpToPx(dp: Float): Float =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp, context.resources.displayMetrics)
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp,
+            overlayContext.resources.displayMetrics
+        )
+
+    private fun createOverlayWindowContext(base: Context): Context {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val dm = base.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+                if (display != null) {
+                    base.createWindowContext(
+                        display,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                } else {
+                    base
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val dm = base.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+                if (display != null) {
+                    base.createDisplayContext(display).createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null
+                    )
+                } else {
+                    base
+                }
+            } else {
+                base
+            }
+        }.getOrElse { base }
+    }
 }
