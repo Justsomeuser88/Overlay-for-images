@@ -41,6 +41,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 interface RemoteReceiverCallbacks {
     suspend fun onRemoteImageReceived(base64: String, version: Long, showImmediately: Boolean)
     suspend fun onRemoteOverlayCommand(active: Boolean)
+    suspend fun onRemoteVoiceReceived(base64: String, version: Long, durationMs: Long)
+    suspend fun onRemoteVoiceStop()
     suspend fun onRemotePeerLoggedOut()
     suspend fun onRemoteConnectionChanged(connected: Boolean, peerName: String?)
 }
@@ -59,7 +61,7 @@ object RemoteConnectionManager {
     private const val HEARTBEAT_INTERVAL_MS = 5_000L
     private const val RECONNECT_DELAY_MS = 2_200L
     private const val SOCKET_CONNECT_TIMEOUT_MS = 5_000
-    private const val SOCKET_READ_TIMEOUT_MS = 16_000
+    private const val SOCKET_READ_TIMEOUT_MS = 20_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
@@ -326,6 +328,46 @@ object RemoteConnectionManager {
     }
 
     /**
+     * Admin sends a ghost-filtered WAV clip directly to Receiver for immediate playback.
+     */
+    suspend fun sendGhostVoiceClip(
+        audioBase64: String,
+        durationMs: Long
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        val conn = activeConnection
+            ?: return@withContext Result.failure(
+                IllegalStateException("Receiver phone is not currently connected. Connect both phones in the Remote tab first.")
+            )
+        if (audioBase64.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Voice recording is empty."))
+        }
+        runCatching {
+            val version = System.currentTimeMillis()
+            val msg = JSONObject().apply {
+                put("type", "VOICE")
+                put("voiceVersion", version)
+                put("durationMs", durationMs)
+                put("audioBase64", audioBase64)
+            }
+            sendJsonLine(conn, msg)
+            _state.update { it.copy(lastError = null) }
+            version
+        }.onFailure { err ->
+            _state.update { it.copy(lastError = "Failed to send voice: ${err.localizedMessage ?: "retry"}") }
+        }
+    }
+
+    /**
+     * Admin requests Receiver to stop any currently playing ghost voice clip.
+     */
+    suspend fun sendStopVoice(): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = activeConnection ?: return@withContext Result.success(Unit)
+        runCatching {
+            sendJsonLine(conn, JSONObject().put("type", "STOP_VOICE"))
+        }
+    }
+
+    /**
      * Sends LOGOUT to the connected peer and completely shuts down sockets/servers.
      */
     suspend fun logoutAndDisconnect() = withContext(Dispatchers.IO) {
@@ -339,6 +381,7 @@ object RemoteConnectionManager {
         adminImageBase64 = ""
         adminImageVersion = 0L
         adminOverlayActive = false
+        GhostVoicePlayer.stop()
         stopAllConnectionsInternal(clearState = true)
     }
 
@@ -940,6 +983,17 @@ object RemoteConnectionManager {
                         val active = msg.optBoolean("active", false)
                         _state.update { it.copy(overlayActive = active) }
                         receiverCallbacks?.onRemoteOverlayCommand(active)
+                    }
+                    "VOICE" -> {
+                        val audioB64 = msg.optString("audioBase64", "")
+                        val version = msg.optLong("voiceVersion", System.currentTimeMillis())
+                        val durationMs = msg.optLong("durationMs", 0L)
+                        if (audioB64.isNotBlank()) {
+                            receiverCallbacks?.onRemoteVoiceReceived(audioB64, version, durationMs)
+                        }
+                    }
+                    "STOP_VOICE" -> {
+                        receiverCallbacks?.onRemoteVoiceStop()
                     }
                     "PONG" -> {
                         // Heartbeat acknowledged

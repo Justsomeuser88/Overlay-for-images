@@ -21,6 +21,7 @@ import com.example.data.LocalImageStorage
 import com.example.data.OverlaySettings
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
+import com.example.remote.GhostVoicePlayer
 import com.example.remote.RemoteConnectionManager
 import com.example.remote.RemoteReceiverCallbacks
 import com.example.remote.RemoteRole
@@ -173,8 +174,28 @@ class OverlayForegroundService : Service() {
             }
         }
 
+        override suspend fun onRemoteVoiceReceived(
+            base64: String,
+            version: Long,
+            durationMs: Long
+        ) {
+            val savedFile = GhostVoicePlayer.saveReceivedBase64ToWavFile(
+                context = applicationContext,
+                base64 = base64,
+                version = version
+            )
+            if (savedFile != null) {
+                GhostVoicePlayer.playWavFile(savedFile.absolutePath)
+            }
+        }
+
+        override suspend fun onRemoteVoiceStop() {
+            GhostVoicePlayer.stop()
+        }
+
         override suspend fun onRemotePeerLoggedOut() {
             serviceScope.launch {
+                GhostVoicePlayer.clearCachedReceiverClips(applicationContext)
                 remoteRoomActive = false
                 remoteOverlayCommanded = false
                 remotePeerName = null
@@ -707,6 +728,7 @@ class OverlayForegroundService : Service() {
 
     override fun onDestroy() {
         RemoteConnectionManager.setReceiverCallbacks(null)
+        GhostVoicePlayer.stop()
         runCatching { overlayWindowManager.release() }
         OverlayRuntimeHolder.reset()
         isForegroundPromoted = false

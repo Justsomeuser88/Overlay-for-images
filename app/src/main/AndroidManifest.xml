@@ -16,6 +16,9 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Admin voice recording for Ghost Voice transmission to Receiver -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Floating overlay window above other applications -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 

@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -61,6 +63,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.PermissionPromptType
 import com.example.ui.screens.CustomizeScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.GhostVoiceScreen
 import com.example.ui.screens.RemoteControlScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.VeilCastTheme
@@ -73,6 +76,7 @@ private enum class AppTab(
 ) {
     DASHBOARD("dashboard", "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     REMOTE("remote", "Remote", Icons.Filled.Devices, Icons.Outlined.Devices),
+    VOICE("voice", "Voice", Icons.Filled.RecordVoiceOver, Icons.Outlined.RecordVoiceOver),
     CUSTOMIZE("customize", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
@@ -269,6 +273,13 @@ private fun VeilCastApp(
                         AppTab.REMOTE -> RemoteControlScreen(
                             mainUiState = uiState,
                             onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
+                            onNavigateToVoice = { selectedTab = AppTab.VOICE },
+                            onShowSnackbar = viewModel::showMessage,
+                            modifier = contentModifier
+                        )
+
+                        AppTab.VOICE -> GhostVoiceScreen(
+                            onNavigateToRemote = { selectedTab = AppTab.REMOTE },
                             onShowSnackbar = viewModel::showMessage,
                             modifier = contentModifier
                         )
