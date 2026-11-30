@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Overlay"
+rootProject.name = "Calculator"
 
 include(":app")

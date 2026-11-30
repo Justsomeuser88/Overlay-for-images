@@ -1,5 +1,5 @@
 {
-  "name": "Overlay",
+  "name": "Calculator",
   "description": "Background image pop-up scheduler, social media overlay, and real-time Admin/Receiver remote overlay controller for Android.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
