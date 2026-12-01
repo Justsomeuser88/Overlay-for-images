@@ -178,6 +178,60 @@ object GhostVoiceAudioHelper {
         return wavBytes to durationMs
     }
 
+    /**
+     * Cleans and normalizes raw 16-bit mono PCM into a crisp, clear Normal Voice WAV
+     * with rumble cleanup, gentle edge fades, and loud auto-leveling for clear phone playback.
+     */
+    fun applyNormalVoiceToWavBytes(
+        rawPcm16: ShortArray,
+        sampleRate: Int = CAPTURE_SAMPLE_RATE
+    ): Pair<ByteArray, Long> {
+        if (rawPcm16.isEmpty()) {
+            return wrapPcmAsWav(ShortArray(0), sampleRate) to 0L
+        }
+
+        // 1. Gentle 75 Hz high-pass to clear mic handling rumble
+        val hp = FloatArray(rawPcm16.size)
+        val rc = 1.0f / (2.0f * PI.toFloat() * 75f)
+        val dt = 1.0f / sampleRate.toFloat()
+        val alpha = rc / (rc + dt)
+        var prevIn = 0f
+        var prevOut = 0f
+        var peak = 0.001f
+        for (i in rawPcm16.indices) {
+            val x = rawPcm16[i] / 32768f
+            val y = alpha * (prevOut + x - prevIn)
+            hp[i] = y
+            prevIn = x
+            prevOut = y
+            val a = abs(y)
+            if (a > peak) peak = a
+        }
+
+        // 2. Gentle 20ms fade-in & 40ms fade-out so playback never clicks
+        val fadeIn = min(hp.size / 4, (sampleRate * 0.02f).toInt())
+        for (i in 0 until fadeIn) {
+            hp[i] *= (i.toFloat() / fadeIn.toFloat())
+        }
+        val fadeOut = min(hp.size / 3, (sampleRate * 0.04f).toInt())
+        for (i in 0 until fadeOut) {
+            val pos = hp.size - fadeOut + i
+            hp[pos] *= (1f - i.toFloat() / fadeOut.toFloat())
+        }
+
+        // 3. Auto-level with soft limiter for clear playback
+        val gain = (0.95f / peak).coerceAtMost(6.0f)
+        val finalPcm = ShortArray(hp.size)
+        for (i in hp.indices) {
+            val limited = tanh((hp[i] * gain).toDouble()).toFloat()
+            finalPcm[i] = (limited * 31_000f).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+
+        val wavBytes = wrapPcmAsWav(finalPcm, sampleRate)
+        val durationMs = (finalPcm.size * 1000L) / sampleRate
+        return wavBytes to durationMs
+    }
+
     private fun wrapPcmAsWav(pcm16: ShortArray, sampleRate: Int): ByteArray {
         val dataSize = pcm16.size * 2
         val totalSize = 36 + dataSize
@@ -337,6 +391,57 @@ class GhostVoiceRecorder(private val context: Context) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to process ghost voice", e)
+            _status.value = VoiceRecordingStatus.IDLE
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Finishes the current recording and encodes WAV bytes in either Normal Voice or Ghost Filter mode
+     * for saving as a named voice clip.
+     */
+    suspend fun finishToWavBytes(applyGhostFilter: Boolean): Result<Pair<ByteArray, Long>> = withContext(Dispatchers.IO) {
+        stopCaptureHardware()
+        _amplitude.value = 0f
+
+        val rawBytes = synchronized(bufferLock) {
+            val bytes = pcmStream.toByteArray()
+            pcmStream = ByteArrayOutputStream()
+            bytes
+        }
+
+        if (rawBytes.size < 1600) {
+            _status.value = VoiceRecordingStatus.IDLE
+            _elapsedMs.value = 0L
+            return@withContext Result.failure(
+                IllegalStateException("Recording is too short. Speak for at least 1 second.")
+            )
+        }
+
+        _status.value = VoiceRecordingStatus.PROCESSING
+        try {
+            val sampleCount = rawBytes.size / 2
+            val pcmShorts = ShortArray(sampleCount)
+            var idx = 0
+            for (i in 0 until sampleCount) {
+                val lo = rawBytes[idx++].toInt() and 0xFF
+                val hi = rawBytes[idx++].toInt()
+                pcmShorts[i] = ((hi shl 8) or lo).toShort()
+            }
+
+            val encoded = if (applyGhostFilter) {
+                GhostVoiceAudioHelper.applyGhostFilterToWavBytes(pcmShorts)
+            } else {
+                GhostVoiceAudioHelper.applyNormalVoiceToWavBytes(pcmShorts)
+            }
+            _elapsedMs.value = 0L
+            _status.value = VoiceRecordingStatus.IDLE
+            Result.success(encoded)
+        } catch (e: CancellationException) {
+            _status.value = VoiceRecordingStatus.IDLE
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to encode voice clip", e)
             _status.value = VoiceRecordingStatus.IDLE
             Result.failure(e)
         }

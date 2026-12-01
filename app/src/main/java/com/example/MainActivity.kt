@@ -12,10 +12,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -23,11 +25,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -38,6 +42,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -63,10 +70,17 @@ import com.example.ui.MainViewModel
 import com.example.ui.PermissionPromptType
 import com.example.ui.screens.CustomizeScreen
 import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.GhostVoiceScreen
 import com.example.ui.screens.RemoteControlScreen
+import com.example.ui.screens.ScreenControlScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VoiceHubScreen
+import com.example.ui.screens.VoiceSectionTab
 import com.example.ui.theme.VeilCastTheme
+
+private enum class HomeSubTab {
+    DASHBOARD,
+    STUDIO
+}
 
 private enum class AppTab(
     val routeId: String,
@@ -74,10 +88,10 @@ private enum class AppTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    DASHBOARD("dashboard", "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    HOME("dashboard", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     REMOTE("remote", "Remote", Icons.Filled.Devices, Icons.Outlined.Devices),
+    SCREEN("screen", "Screen", Icons.Filled.ScreenShare, Icons.Outlined.ScreenShare),
     VOICE("voice", "Voice", Icons.Filled.RecordVoiceOver, Icons.Outlined.RecordVoiceOver),
-    CUSTOMIZE("customize", "Studio", Icons.Filled.Tune, Icons.Outlined.Tune),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
@@ -104,7 +118,9 @@ private fun VeilCastApp(
     uiState: MainUiState,
     viewModel: MainViewModel
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var selectedHomeSubTab by rememberSaveable { mutableStateOf(HomeSubTab.DASHBOARD) }
+    var selectedVoiceSection by rememberSaveable { mutableStateOf(VoiceSectionTab.GHOST_VOICE) }
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -117,9 +133,13 @@ private fun VeilCastApp(
         viewModel.onAppBackgrounded()
     }
 
-    // Return to Dashboard on back press from secondary tabs
-    BackHandler(enabled = selectedTab != AppTab.DASHBOARD) {
-        selectedTab = AppTab.DASHBOARD
+    // Return to Home Dashboard on back press from secondary tabs/sections
+    BackHandler(enabled = selectedTab != AppTab.HOME || selectedHomeSubTab != HomeSubTab.DASHBOARD) {
+        if (selectedTab == AppTab.HOME && selectedHomeSubTab != HomeSubTab.DASHBOARD) {
+            selectedHomeSubTab = HomeSubTab.DASHBOARD
+        } else {
+            selectedTab = AppTab.HOME
+        }
     }
 
     // Zero-permission Android Photo Picker
@@ -254,48 +274,93 @@ private fun VeilCastApp(
                         .widthIn(max = 720.dp)
 
                     when (selectedTab) {
-                        AppTab.DASHBOARD -> DashboardScreen(
-                            uiState = uiState,
-                            onToggleMaster = viewModel::toggleMaster,
-                            onToggleBackgroundRunning = viewModel::setBackgroundRunningEnabled,
-                            onPickImage = launchPhotoPicker,
-                            onPickFromFiles = launchFilePicker,
-                            onTriggerPreview = viewModel::triggerLivePreview,
-                            onToggleSocialApp = viewModel::setSocialAppEnabled,
-                            onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
-                            onOpenUsageAccess = viewModel::openUsageAccessSettings,
-                            onRequestNotifications = requestNotifications,
-                            onNavigateToCustomize = { selectedTab = AppTab.CUSTOMIZE },
-                            onCycleTheme = viewModel::cycleThemeMode,
-                            modifier = contentModifier
-                        )
+                        AppTab.HOME -> Column(modifier = contentModifier) {
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                            ) {
+                                SegmentedButton(
+                                    selected = selectedHomeSubTab == HomeSubTab.DASHBOARD,
+                                    onClick = { selectedHomeSubTab = HomeSubTab.DASHBOARD },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    icon = { Icon(Icons.Filled.Dashboard, contentDescription = null) },
+                                    modifier = Modifier.testTag("home_subtab_dashboard")
+                                ) {
+                                    Text("Dashboard")
+                                }
+                                SegmentedButton(
+                                    selected = selectedHomeSubTab == HomeSubTab.STUDIO,
+                                    onClick = { selectedHomeSubTab = HomeSubTab.STUDIO },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    icon = { Icon(Icons.Filled.Tune, contentDescription = null) },
+                                    modifier = Modifier.testTag("home_subtab_studio")
+                                ) {
+                                    Text("Studio")
+                                }
+                            }
+
+                            when (selectedHomeSubTab) {
+                                HomeSubTab.DASHBOARD -> DashboardScreen(
+                                    uiState = uiState,
+                                    onToggleMaster = viewModel::toggleMaster,
+                                    onToggleBackgroundRunning = viewModel::setBackgroundRunningEnabled,
+                                    onPickImage = launchPhotoPicker,
+                                    onPickFromFiles = launchFilePicker,
+                                    onTriggerPreview = viewModel::triggerLivePreview,
+                                    onToggleSocialApp = viewModel::setSocialAppEnabled,
+                                    onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
+                                    onOpenUsageAccess = viewModel::openUsageAccessSettings,
+                                    onRequestNotifications = requestNotifications,
+                                    onNavigateToCustomize = { selectedHomeSubTab = HomeSubTab.STUDIO },
+                                    onCycleTheme = viewModel::cycleThemeMode,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                HomeSubTab.STUDIO -> CustomizeScreen(
+                                    uiState = uiState,
+                                    onSetScheduledEnabled = viewModel::setScheduledPopupEnabled,
+                                    onSetIntervalMinutes = viewModel::setIntervalMinutes,
+                                    onSetDurationSeconds = viewModel::setDurationSeconds,
+                                    onSetImageSize = viewModel::setImageSizeFraction,
+                                    onSetImageOpacity = viewModel::setImageOpacity,
+                                    onSetImagePosition = viewModel::setImagePosition,
+                                    onSetVerticalOffset = viewModel::setVerticalOffsetFraction,
+                                    onSetCornerRadius = viewModel::setCornerRadiusDp,
+                                    onSetShowCountdownBadge = viewModel::setShowCountdownBadge,
+                                    onTriggerPreview = viewModel::triggerLivePreview,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
 
                         AppTab.REMOTE -> RemoteControlScreen(
                             mainUiState = uiState,
                             onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
-                            onNavigateToVoice = { selectedTab = AppTab.VOICE },
+                            onNavigateToScreen = { selectedTab = AppTab.SCREEN },
+                            onNavigateToVoice = {
+                                selectedVoiceSection = VoiceSectionTab.GHOST_VOICE
+                                selectedTab = AppTab.VOICE
+                            },
+                            onNavigateToVoiceClips = {
+                                selectedVoiceSection = VoiceSectionTab.SAVED_CLIPS
+                                selectedTab = AppTab.VOICE
+                            },
                             onShowSnackbar = viewModel::showMessage,
                             modifier = contentModifier
                         )
 
-                        AppTab.VOICE -> GhostVoiceScreen(
+                        AppTab.SCREEN -> ScreenControlScreen(
                             onNavigateToRemote = { selectedTab = AppTab.REMOTE },
                             onShowSnackbar = viewModel::showMessage,
                             modifier = contentModifier
                         )
 
-                        AppTab.CUSTOMIZE -> CustomizeScreen(
-                            uiState = uiState,
-                            onSetScheduledEnabled = viewModel::setScheduledPopupEnabled,
-                            onSetIntervalMinutes = viewModel::setIntervalMinutes,
-                            onSetDurationSeconds = viewModel::setDurationSeconds,
-                            onSetImageSize = viewModel::setImageSizeFraction,
-                            onSetImageOpacity = viewModel::setImageOpacity,
-                            onSetImagePosition = viewModel::setImagePosition,
-                            onSetVerticalOffset = viewModel::setVerticalOffsetFraction,
-                            onSetCornerRadius = viewModel::setCornerRadiusDp,
-                            onSetShowCountdownBadge = viewModel::setShowCountdownBadge,
-                            onTriggerPreview = viewModel::triggerLivePreview,
+                        AppTab.VOICE -> VoiceHubScreen(
+                            selectedSection = selectedVoiceSection,
+                            onSelectSection = { selectedVoiceSection = it },
+                            onNavigateToRemote = { selectedTab = AppTab.REMOTE },
+                            onShowSnackbar = viewModel::showMessage,
                             modifier = contentModifier
                         )
 

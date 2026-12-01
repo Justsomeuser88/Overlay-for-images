@@ -89,7 +89,9 @@ import com.example.ui.theme.StatusActiveEmerald
 fun RemoteControlScreen(
     mainUiState: MainUiState,
     onOpenOverlayPermission: () -> Unit,
+    onNavigateToScreen: () -> Unit,
     onNavigateToVoice: () -> Unit,
+    onNavigateToVoiceClips: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier,
     remoteViewModel: RemoteControlViewModel = viewModel()
@@ -326,7 +328,9 @@ fun RemoteControlScreen(
                         onUploadGallery = launchAdminGallery,
                         onUploadFiles = launchAdminFiles,
                         onToggleOverlay = remoteViewModel::toggleRemoteOverlay,
+                        onOpenScreenControl = onNavigateToScreen,
                         onOpenVoiceSection = onNavigateToVoice,
+                        onOpenVoiceClips = onNavigateToVoiceClips,
                         onLogoutAndDisconnect = remoteViewModel::logoutAndDisconnect
                     )
                 }
@@ -338,6 +342,7 @@ fun RemoteControlScreen(
                         mainUiState = mainUiState,
                         remoteUiState = remoteUiState,
                         onOpenOverlayPermission = onOpenOverlayPermission,
+                        onOpenScreenControl = onNavigateToScreen,
                         onLogoutAndDisconnect = remoteViewModel::logoutAndDisconnect
                     )
                 }

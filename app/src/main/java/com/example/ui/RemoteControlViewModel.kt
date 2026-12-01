@@ -390,6 +390,7 @@ class RemoteControlViewModel(application: Application) : AndroidViewModel(applic
                 isBusyFlow.value = true
                 errorMessageFlow.value = null
                 try {
+                    com.example.service.ScreenCaptureService.stopCapture(appContext)
                     RemoteConnectionManager.logoutAndDisconnect()
                     OverlayForegroundService.stopRemoteSession(appContext)
                     settingsRepository.clearRemoteSession()

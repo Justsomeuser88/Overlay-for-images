@@ -29,10 +29,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -158,7 +160,9 @@ internal fun AdminControlPanel(
     onUploadGallery: () -> Unit,
     onUploadFiles: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
+    onOpenScreenControl: () -> Unit,
     onOpenVoiceSection: () -> Unit,
+    onOpenVoiceClips: () -> Unit,
     onLogoutAndDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
@@ -581,6 +585,56 @@ internal fun AdminControlPanel(
             }
         }
 
+        // Quick Shortcut to Live Screen View & Control
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ScreenShare,
+                            contentDescription = "Screen Control",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "View & Control Receiver Screen",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Watch Receiver live & tap, swipe, or navigate remotely",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenScreenControl,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("admin_open_screen_control_button")
+                ) {
+                    Text("Open")
+                }
+            }
+        }
+
         // Quick Shortcut to Ghost Voice Recorder Section
         Card(
             shape = RoundedCornerShape(24.dp),
@@ -631,6 +685,56 @@ internal fun AdminControlPanel(
             }
         }
 
+        // Quick Shortcut to Named Voice Clips Soundboard
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.LibraryMusic,
+                            contentDescription = "Named Voice Clips",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Named Voice Clips",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Record voice clips, name them & play anytime on Receiver",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenVoiceClips,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("admin_open_voice_clips_button")
+                ) {
+                    Text("Open")
+                }
+            }
+        }
+
         // Logout & Disconnect Button
         OutlinedButton(
             onClick = onLogoutAndDisconnect,
@@ -655,6 +759,7 @@ internal fun ReceiverControlPanel(
     mainUiState: MainUiState,
     remoteUiState: RemoteControlUiState,
     onOpenOverlayPermission: () -> Unit,
+    onOpenScreenControl: () -> Unit,
     onLogoutAndDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
@@ -831,6 +936,56 @@ internal fun ReceiverControlPanel(
                             modifier = Modifier.padding(12.dp)
                         )
                     }
+                }
+            }
+        }
+
+        // Quick Shortcut to Screen Share & Touch Control on Receiver
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ScreenShare,
+                            contentDescription = "Share Screen",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Screen Share & Touch Control",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Let Admin see this screen and control it remotely",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenScreenControl,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("receiver_open_screen_share_button")
+                ) {
+                    Text("Open")
                 }
             }
         }

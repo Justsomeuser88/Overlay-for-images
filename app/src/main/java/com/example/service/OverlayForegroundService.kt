@@ -25,6 +25,7 @@ import com.example.remote.GhostVoicePlayer
 import com.example.remote.RemoteConnectionManager
 import com.example.remote.RemoteReceiverCallbacks
 import com.example.remote.RemoteRole
+import com.example.remote.RemoteTouchCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -193,9 +194,20 @@ class OverlayForegroundService : Service() {
             GhostVoicePlayer.stop()
         }
 
+        override suspend fun onRemoteTouchCommand(command: RemoteTouchCommand) {
+            RemoteControlAccessibilityService.executeRemoteCommand(command)
+        }
+
+        override suspend fun onRemoteScreenRequest(start: Boolean) {
+            if (!start) {
+                ScreenCaptureService.stopCapture(applicationContext)
+            }
+        }
+
         override suspend fun onRemotePeerLoggedOut() {
             serviceScope.launch {
                 GhostVoicePlayer.clearCachedReceiverClips(applicationContext)
+                ScreenCaptureService.stopCapture(applicationContext)
                 remoteRoomActive = false
                 remoteOverlayCommanded = false
                 remotePeerName = null
@@ -218,7 +230,15 @@ class OverlayForegroundService : Service() {
                 if (!peerName.isNullOrBlank()) {
                     remotePeerName = peerName
                 }
-                if (!connected) {
+                if (connected) {
+                    val metrics = resources.displayMetrics
+                    RemoteConnectionManager.notifyReceiverScreenStatus(
+                        sharing = ScreenCaptureService.isSharing.value,
+                        touchReady = RemoteControlAccessibilityService.isServiceActive(),
+                        width = metrics.widthPixels.coerceAtLeast(360),
+                        height = metrics.heightPixels.coerceAtLeast(640)
+                    )
+                } else {
                     remoteOverlayCommanded = false
                 }
                 refreshOverlayRendering(forceNotificationUpdate = true)

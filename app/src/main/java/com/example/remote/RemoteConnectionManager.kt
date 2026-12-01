@@ -43,6 +43,8 @@ interface RemoteReceiverCallbacks {
     suspend fun onRemoteOverlayCommand(active: Boolean)
     suspend fun onRemoteVoiceReceived(base64: String, version: Long, durationMs: Long)
     suspend fun onRemoteVoiceStop()
+    suspend fun onRemoteTouchCommand(command: RemoteTouchCommand)
+    suspend fun onRemoteScreenRequest(start: Boolean)
     suspend fun onRemotePeerLoggedOut()
     suspend fun onRemoteConnectionChanged(connected: Boolean, peerName: String?)
 }
@@ -72,6 +74,17 @@ object RemoteConnectionManager {
 
     private val _discoveredAdmins = MutableStateFlow<List<DiscoveredAdminHost>>(emptyList())
     val discoveredAdmins: StateFlow<List<DiscoveredAdminHost>> = _discoveredAdmins.asStateFlow()
+
+    private val _screenState = MutableStateFlow(RemoteScreenLiveState())
+    val screenState: StateFlow<RemoteScreenLiveState> = _screenState.asStateFlow()
+
+    private val isSendingScreenFrame = AtomicBoolean(false)
+
+    @Volatile
+    private var incomingFrameCounter: Long = 0L
+
+    @Volatile
+    private var lastFrameArrivalMs: Long = 0L
 
     @Volatile
     private var receiverCallbacks: RemoteReceiverCallbacks? = null
@@ -368,6 +381,99 @@ object RemoteConnectionManager {
     }
 
     /**
+     * Receiver streams a compressed JPEG screen frame directly to Admin without stalling capture.
+     */
+    fun sendScreenFrameAsync(jpegBase64: String, width: Int, height: Int) {
+        val conn = activeConnection ?: return
+        if (jpegBase64.isBlank()) return
+        if (!isSendingScreenFrame.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                val msg = JSONObject().apply {
+                    put("type", "SCREEN_FRAME")
+                    put("width", width)
+                    put("height", height)
+                    put("imageBase64", jpegBase64)
+                }
+                sendJsonLine(conn, msg)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to send screen frame: ${e.message}")
+            } finally {
+                isSendingScreenFrame.set(false)
+            }
+        }
+    }
+
+    /**
+     * Receiver notifies Admin whenever screen sharing or remote touch accessibility status changes.
+     */
+    fun notifyReceiverScreenStatus(
+        sharing: Boolean,
+        touchReady: Boolean,
+        width: Int,
+        height: Int
+    ) {
+        val conn = activeConnection ?: return
+        scope.launch {
+            runCatching {
+                val msg = JSONObject().apply {
+                    put("type", "SCREEN_STATUS")
+                    put("sharing", sharing)
+                    put("touchReady", touchReady)
+                    put("width", width)
+                    put("height", height)
+                }
+                sendJsonLine(conn, msg)
+            }
+        }
+    }
+
+    /**
+     * Admin sends a tap, long-press, swipe, or Back/Home/Recents/Notifications/Lock command to Receiver.
+     */
+    suspend fun sendTouchCommand(command: RemoteTouchCommand): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = activeConnection
+            ?: return@withContext Result.failure(IllegalStateException("Receiver phone is not connected."))
+        runCatching {
+            val msg = JSONObject().apply {
+                put("type", "TOUCH")
+                put("action", command.action.wireKey)
+                put("x1", command.x1.toDouble())
+                put("y1", command.y1.toDouble())
+                put("x2", command.x2.toDouble())
+                put("y2", command.y2.toDouble())
+                put("durationMs", command.durationMs)
+            }
+            sendJsonLine(conn, msg)
+        }
+    }
+
+    /**
+     * Admin asks Receiver to start or stop screen sharing.
+     */
+    suspend fun sendScreenRequest(start: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = activeConnection
+            ?: return@withContext Result.failure(IllegalStateException("Receiver phone is not connected."))
+        runCatching {
+            val msg = JSONObject().apply {
+                put("type", "SCREEN_REQUEST")
+                put("start", start)
+            }
+            sendJsonLine(conn, msg)
+            if (!start) {
+                _screenState.update {
+                    it.copy(
+                        isReceiverSharing = false,
+                        latestFrame = null,
+                        estimatedFps = 0f,
+                        statusNote = "Stopped screen stream."
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Sends LOGOUT to the connected peer and completely shuts down sockets/servers.
      */
     suspend fun logoutAndDisconnect() = withContext(Dispatchers.IO) {
@@ -382,6 +488,7 @@ object RemoteConnectionManager {
         adminImageVersion = 0L
         adminOverlayActive = false
         GhostVoicePlayer.stop()
+        _screenState.value = RemoteScreenLiveState()
         stopAllConnectionsInternal(clearState = true)
     }
 
@@ -668,6 +775,69 @@ object RemoteConnectionManager {
                     "PING" -> {
                         sendJsonLine(peer, JSONObject().put("type", "PONG"))
                     }
+                    "SCREEN_STATUS" -> {
+                        val sharing = msg.optBoolean("sharing", false)
+                        val touchReady = msg.optBoolean("touchReady", false)
+                        val w = msg.optInt("width", 1080).coerceAtLeast(320)
+                        val h = msg.optInt("height", 2400).coerceAtLeast(480)
+                        _screenState.update { current ->
+                            current.copy(
+                                isReceiverSharing = sharing,
+                                isReceiverTouchReady = touchReady,
+                                remoteScreenWidth = w,
+                                remoteScreenHeight = h,
+                                latestFrame = if (sharing) current.latestFrame else null,
+                                estimatedFps = if (sharing) current.estimatedFps else 0f,
+                                statusNote = when {
+                                    sharing && touchReady -> "Live screen & touch control active"
+                                    sharing -> "Live screen active (enable Touch Control on Receiver to tap)"
+                                    else -> "Receiver connected — tap Start Screen Share on Receiver"
+                                }
+                            )
+                        }
+                    }
+                    "SCREEN_FRAME" -> {
+                        val b64 = msg.optString("imageBase64", "")
+                        if (b64.isNotBlank()) {
+                            val jpegBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                            if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                                val w = msg.optInt("width", 1080).coerceAtLeast(320)
+                                val h = msg.optInt("height", 2400).coerceAtLeast(480)
+                                val now = System.currentTimeMillis()
+                                val delta = (now - lastFrameArrivalMs).coerceAtLeast(1L)
+                                val instantFps = if (lastFrameArrivalMs > 0L) (1000f / delta).coerceIn(0.2f, 30f) else 1f
+                                lastFrameArrivalMs = now
+                                val frameId = ++incomingFrameCounter
+                                _screenState.update { cur ->
+                                    val smoothedFps = if (cur.estimatedFps <= 0.1f) instantFps else cur.estimatedFps * 0.7f + instantFps * 0.3f
+                                    cur.copy(
+                                        isReceiverSharing = true,
+                                        remoteScreenWidth = w,
+                                        remoteScreenHeight = h,
+                                        latestFrame = RemoteScreenFrame(
+                                            jpegBytes = jpegBytes,
+                                            width = w,
+                                            height = h,
+                                            frameNumber = frameId,
+                                            timestampMs = now
+                                        ),
+                                        estimatedFps = smoothedFps
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "VOICE" -> {
+                        val audioB64 = msg.optString("audioBase64", "")
+                        val version = msg.optLong("voiceVersion", System.currentTimeMillis())
+                        val durationMs = msg.optLong("durationMs", 0L)
+                        if (audioB64.isNotBlank()) {
+                            receiverCallbacks?.onRemoteVoiceReceived(audioB64, version, durationMs)
+                        }
+                    }
+                    "STOP_VOICE" -> {
+                        receiverCallbacks?.onRemoteVoiceStop()
+                    }
                     "LOGOUT" -> {
                         adminOverlayActive = false
                         adminImageBase64 = ""
@@ -675,6 +845,7 @@ object RemoteConnectionManager {
                         isLoggedOutByLocal.set(true)
                         peer.closeQuietly()
                         activeConnection = null
+                        _screenState.value = RemoteScreenLiveState()
                         _state.value = RemoteLiveState(
                             localIpAddresses = LocalNetworkHelper.getLocalIpv4Addresses(),
                             statusText = "Receiver logged out. Pair again to reconnect."
@@ -693,6 +864,14 @@ object RemoteConnectionManager {
             if (accepted && activeConnection === peer) {
                 activeConnection = null
                 if (!isLoggedOutByLocal.get()) {
+                    _screenState.update {
+                        it.copy(
+                            isReceiverSharing = false,
+                            latestFrame = null,
+                            estimatedFps = 0f,
+                            statusNote = "Receiver disconnected — waiting to reconnect…"
+                        )
+                    }
                     _state.update {
                         it.copy(
                             isConnected = false,
@@ -995,11 +1174,38 @@ object RemoteConnectionManager {
                     "STOP_VOICE" -> {
                         receiverCallbacks?.onRemoteVoiceStop()
                     }
+                    "TOUCH" -> {
+                        val action = RemoteTouchAction.fromWireKey(msg.optString("action"))
+                        if (action != null) {
+                            val cmd = RemoteTouchCommand(
+                                action = action,
+                                x1 = msg.optDouble("x1", 0.5).toFloat(),
+                                y1 = msg.optDouble("y1", 0.5).toFloat(),
+                                x2 = msg.optDouble("x2", 0.5).toFloat(),
+                                y2 = msg.optDouble("y2", 0.5).toFloat(),
+                                durationMs = msg.optLong("durationMs", 180L)
+                            )
+                            receiverCallbacks?.onRemoteTouchCommand(cmd)
+                        }
+                    }
+                    "SCREEN_REQUEST" -> {
+                        val start = msg.optBoolean("start", true)
+                        if (start) {
+                            _screenState.update {
+                                it.copy(
+                                    adminRequestedShareAtMs = System.currentTimeMillis(),
+                                    statusNote = "Admin requested live screen view! Tap Start Screen Share."
+                                )
+                            }
+                        }
+                        receiverCallbacks?.onRemoteScreenRequest(start)
+                    }
                     "PONG" -> {
                         // Heartbeat acknowledged
                     }
                     "LOGOUT" -> {
                         isLoggedOutByLocal.set(true)
+                        _screenState.value = RemoteScreenLiveState()
                         _state.value = RemoteLiveState(
                             localIpAddresses = LocalNetworkHelper.getLocalIpv4Addresses(),
                             statusText = "Admin logged out. Connect again to pair."

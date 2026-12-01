@@ -91,4 +91,26 @@ class GhostVoiceFilterTest {
         assertEquals(0L, durationMs)
         assertEquals("RIFF", String(wavBytes, 0, 4, Charsets.US_ASCII))
     }
+
+    @Test
+    fun normalVoice_producesCleanValid16kHzWav() {
+        val sampleRate = GhostVoiceAudioHelper.CAPTURE_SAMPLE_RATE
+        val inputSamples = ShortArray(sampleRate * 2) { i ->
+            (sin(2.0 * PI * 380.0 * i / sampleRate) * 12000.0).toInt().toShort()
+        }
+        val (wavBytes, durationMs) = GhostVoiceAudioHelper.applyNormalVoiceToWavBytes(inputSamples)
+        assertEquals("RIFF", String(wavBytes, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wavBytes, 8, 4, Charsets.US_ASCII))
+        val header = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(sampleRate, header.getInt(24))
+        assertTrue("Expected ~2000ms duration, got $durationMs", durationMs in 1950L..2050L)
+        assertEquals(44 + inputSamples.size * 2, wavBytes.size)
+    }
+
+    @Test
+    fun remoteTouchActions_roundTripWireKeys() {
+        for (action in com.example.remote.RemoteTouchAction.entries) {
+            assertEquals(action, com.example.remote.RemoteTouchAction.fromWireKey(action.wireKey))
+        }
+    }
 }

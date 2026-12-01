@@ -6,4 +6,7 @@
     <string name="action_open_app">Open App</string>
     <string name="overlay_preview_desc">Uploaded overlay image preview</string>
     <string name="placeholder_art_desc">Upload an image to configure your overlay</string>
+    <string name="accessibility_service_desc">Allows the paired Admin phone to perform taps, swipes, and Back/Home/Recents navigation on this Receiver device when remote screen control is enabled.</string>
+    <string name="screen_share_channel_name">Remote Screen Share</string>
+    <string name="screen_share_channel_desc">Streams this device screen live to the paired Admin phone while active.</string>
 </resources>
