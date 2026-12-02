@@ -22,9 +22,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.max
 
 /**
- * Android AccessibilityService enabling the paired Admin phone to send real taps,
- * long-presses, swipes, and system navigation (Back, Home, Recents, Notifications, Lock)
- * directly to this Receiver device across Android 7-17+.
+ * Android AccessibilityService enabling the paired Admin phone to send accurate taps,
+ * game-friendly button holds/long-presses, smooth swipes, and system navigation
+ * in BOTH Portrait and Landscape game orientations across Android 7-17+.
  */
 class RemoteControlAccessibilityService : AccessibilityService() {
 
@@ -96,28 +96,36 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     private fun notifyAdminStatus() {
         val (w, h) = getRealDisplaySize()
+        val (volPct, muted) = ScreenCaptureService.readCurrentVolumeState(this)
         RemoteConnectionManager.notifyReceiverScreenStatus(
             sharing = ScreenCaptureService.isSharing.value,
             touchReady = activeInstance != null,
             width = w,
-            height = h
+            height = h,
+            locked = ScreenCaptureService.isDeviceLocked(this),
+            volumePercent = volPct,
+            isMuted = muted
         )
     }
 
     private fun handleCommandOnMainThread(command: RemoteTouchCommand) {
         when (command.action) {
-            RemoteTouchAction.TAP -> performTap(command.x1, command.y1)
+            RemoteTouchAction.TAP -> performTap(
+                command.x1,
+                command.y1,
+                command.durationMs.coerceIn(85L, 220L)
+            )
             RemoteTouchAction.LONG_PRESS -> performLongPress(
                 command.x1,
                 command.y1,
-                command.durationMs.coerceIn(450L, 2_000L)
+                command.durationMs.coerceIn(320L, 2_500L)
             )
             RemoteTouchAction.SWIPE -> performSwipe(
                 command.x1,
                 command.y1,
                 command.x2,
                 command.y2,
-                command.durationMs.coerceIn(80L, 1_500L)
+                command.durationMs.coerceIn(90L, 1_400L)
             )
             RemoteTouchAction.GLOBAL_BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
             RemoteTouchAction.GLOBAL_HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
@@ -130,27 +138,38 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                     performGlobalAction(GLOBAL_ACTION_HOME)
                 }
             }
+            RemoteTouchAction.VOLUME_UP,
+            RemoteTouchAction.VOLUME_DOWN,
+            RemoteTouchAction.VOLUME_MUTE,
+            RemoteTouchAction.VOLUME_SET -> {
+                // Volume commands are executed directly via AudioManager in OverlayForegroundService
+            }
         }
     }
 
-    private fun performTap(normX: Float, normY: Float) {
+    /**
+     * Stationary exact-coordinate press (~95ms) so both Android UI and 30/60fps game engines
+     * (Unity / Free Fire fire buttons, scope, reload) always catch the touch reliably.
+     */
+    private fun performTap(normX: Float, normY: Float, durationMs: Long) {
         val (w, h) = getRealDisplaySize()
         val px = (normX.coerceIn(0f, 1f) * w).coerceIn(2f, max(2f, w - 2f))
         val py = (normY.coerceIn(0f, 1f) * h).coerceIn(2f, max(2f, h - 2f))
         val path = Path().apply {
             moveTo(px, py)
-            lineTo(px + 0.5f, py + 0.5f)
         }
-        dispatchPathGesture(path, durationMs = 55L)
+        dispatchPathGesture(path, durationMs = durationMs)
     }
 
+    /**
+     * Exact stationary hold (up to 2.5s) for continuous shooting/fire hold or long-press menus.
+     */
     private fun performLongPress(normX: Float, normY: Float, durationMs: Long) {
         val (w, h) = getRealDisplaySize()
         val px = (normX.coerceIn(0f, 1f) * w).coerceIn(2f, max(2f, w - 2f))
         val py = (normY.coerceIn(0f, 1f) * h).coerceIn(2f, max(2f, h - 2f))
         val path = Path().apply {
             moveTo(px, py)
-            lineTo(px + 0.5f, py + 0.5f)
         }
         dispatchPathGesture(path, durationMs = durationMs)
     }
@@ -176,7 +195,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     private fun dispatchPathGesture(path: Path, durationMs: Long) {
         runCatching {
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(30L))
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(40L))
             val gesture = GestureDescription.Builder()
                 .addStroke(stroke)
                 .build()
@@ -191,13 +210,13 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bounds = wm.maximumWindowMetrics.bounds
-                bounds.width().coerceAtLeast(320) to bounds.height().coerceAtLeast(480)
+                bounds.width().coerceAtLeast(320) to bounds.height().coerceAtLeast(320)
             } else {
                 @Suppress("DEPRECATION")
                 val metrics = DisplayMetrics()
                 @Suppress("DEPRECATION")
                 wm.defaultDisplay.getRealMetrics(metrics)
-                metrics.widthPixels.coerceAtLeast(320) to metrics.heightPixels.coerceAtLeast(480)
+                metrics.widthPixels.coerceAtLeast(320) to metrics.heightPixels.coerceAtLeast(320)
             }
         }.getOrElse { 1080 to 2400 }
     }

@@ -90,6 +90,7 @@ fun RemoteControlScreen(
     mainUiState: MainUiState,
     onOpenOverlayPermission: () -> Unit,
     onNavigateToScreen: () -> Unit,
+    onNavigateToAudioPlayer: () -> Unit,
     onNavigateToVoice: () -> Unit,
     onNavigateToVoiceClips: () -> Unit,
     onShowSnackbar: (String) -> Unit,
@@ -329,6 +330,7 @@ fun RemoteControlScreen(
                         onUploadFiles = launchAdminFiles,
                         onToggleOverlay = remoteViewModel::toggleRemoteOverlay,
                         onOpenScreenControl = onNavigateToScreen,
+                        onOpenAudioPlayer = onNavigateToAudioPlayer,
                         onOpenVoiceSection = onNavigateToVoice,
                         onOpenVoiceClips = onNavigateToVoiceClips,
                         onLogoutAndDisconnect = remoteViewModel::logoutAndDisconnect
@@ -343,6 +345,7 @@ fun RemoteControlScreen(
                         remoteUiState = remoteUiState,
                         onOpenOverlayPermission = onOpenOverlayPermission,
                         onOpenScreenControl = onNavigateToScreen,
+                        onOpenAudioPlayer = onNavigateToAudioPlayer,
                         onLogoutAndDisconnect = remoteViewModel::logoutAndDisconnect
                     )
                 }

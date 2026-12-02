@@ -24,13 +24,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
@@ -65,6 +65,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.remote.RemoteAudioAction
+import com.example.remote.RemoteConnectionManager
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.PermissionPromptType
@@ -91,7 +93,7 @@ private enum class AppTab(
     HOME("dashboard", "Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
     REMOTE("remote", "Remote", Icons.Filled.Devices, Icons.Outlined.Devices),
     SCREEN("screen", "Screen", Icons.Filled.ScreenShare, Icons.Outlined.ScreenShare),
-    VOICE("voice", "Voice", Icons.Filled.RecordVoiceOver, Icons.Outlined.RecordVoiceOver),
+    VOICE("audio", "Audio", Icons.Filled.MusicNote, Icons.Outlined.MusicNote),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
@@ -120,10 +122,25 @@ private fun VeilCastApp(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
     var selectedHomeSubTab by rememberSaveable { mutableStateOf(HomeSubTab.DASHBOARD) }
-    var selectedVoiceSection by rememberSaveable { mutableStateOf(VoiceSectionTab.GHOST_VOICE) }
+    var selectedVoiceSection by rememberSaveable { mutableStateOf(VoiceSectionTab.AUDIO_PLAYER) }
     var showResetDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val incomingRemoteAudio by RemoteConnectionManager.remoteAudioCommand.collectAsStateWithLifecycle()
+    var lastHandledRemoteAudioId by rememberSaveable { mutableStateOf(0L) }
+
+    // If the connected phone triggers a remote YouTube audio playback, switch to Audio Player
+    // so the official YouTube IFrame player loads and plays the requested segment right away.
+    LaunchedEffect(incomingRemoteAudio?.commandId) {
+        val cmd = incomingRemoteAudio ?: return@LaunchedEffect
+        if (cmd.commandId != 0L && cmd.commandId != lastHandledRemoteAudioId) {
+            lastHandledRemoteAudioId = cmd.commandId
+            if (cmd.action == RemoteAudioAction.PLAY) {
+                selectedVoiceSection = VoiceSectionTab.AUDIO_PLAYER
+                selectedTab = AppTab.VOICE
+            }
+        }
+    }
 
     // Refresh permissions & manage background-running lifecycle cleanly
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -338,6 +355,10 @@ private fun VeilCastApp(
                             mainUiState = uiState,
                             onOpenOverlayPermission = viewModel::openOverlayPermissionSettings,
                             onNavigateToScreen = { selectedTab = AppTab.SCREEN },
+                            onNavigateToAudioPlayer = {
+                                selectedVoiceSection = VoiceSectionTab.AUDIO_PLAYER
+                                selectedTab = AppTab.VOICE
+                            },
                             onNavigateToVoice = {
                                 selectedVoiceSection = VoiceSectionTab.GHOST_VOICE
                                 selectedTab = AppTab.VOICE

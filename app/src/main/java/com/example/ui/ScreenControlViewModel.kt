@@ -13,6 +13,7 @@ import com.example.remote.RemoteRole
 import com.example.remote.RemoteScreenLiveState
 import com.example.remote.RemoteTouchAction
 import com.example.remote.RemoteTouchCommand
+import com.example.remote.ScreenQualityPreset
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.ScreenCaptureService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,11 +86,15 @@ class ScreenControlViewModel(application: Application) : AndroidViewModel(applic
     fun refreshLocalStatus() {
         val metrics = appContext.resources.displayMetrics
         if (uiState.value.role == RemoteRole.RECEIVER && RemoteConnectionManager.state.value.isConnected) {
+            val (volPct, muted) = ScreenCaptureService.readCurrentVolumeState(appContext)
             RemoteConnectionManager.notifyReceiverScreenStatus(
                 sharing = ScreenCaptureService.isSharing.value,
                 touchReady = RemoteControlAccessibilityService.isServiceActive(),
-                width = metrics.widthPixels.coerceAtLeast(360),
-                height = metrics.heightPixels.coerceAtLeast(640)
+                width = metrics.widthPixels.coerceAtLeast(320),
+                height = metrics.heightPixels.coerceAtLeast(320),
+                locked = ScreenCaptureService.isDeviceLocked(appContext),
+                volumePercent = volPct,
+                isMuted = muted
             )
         }
     }
@@ -101,7 +106,7 @@ class ScreenControlViewModel(application: Application) : AndroidViewModel(applic
         }
         val started = ScreenCaptureService.startCapture(appContext, resultCode, data)
         if (started) {
-            statusMessageFlow.value = "Live screen sharing started! Admin can now view this phone."
+            statusMessageFlow.value = "HD screen sharing started! Stays active across rotation & lock screen."
         } else {
             errorMessageFlow.value = "Could not start screen sharing. Please try again."
         }
@@ -121,24 +126,59 @@ class ScreenControlViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun setQualityPreset(preset: ScreenQualityPreset) {
+        viewModelScope.launch {
+            RemoteConnectionManager.sendScreenQuality(preset)
+            statusMessageFlow.value = "Stream quality set to ${preset.label}."
+        }
+    }
+
+    fun volumeUp() {
+        sendVolumeAction(RemoteTouchAction.VOLUME_UP)
+    }
+
+    fun volumeDown() {
+        sendVolumeAction(RemoteTouchAction.VOLUME_DOWN)
+    }
+
+    fun toggleMute() {
+        sendVolumeAction(RemoteTouchAction.VOLUME_MUTE)
+    }
+
+    fun setVolumePercent(percent: Int) {
+        sendVolumeAction(RemoteTouchAction.VOLUME_SET, percent.coerceIn(0, 100))
+    }
+
+    private fun sendVolumeAction(action: RemoteTouchAction, percent: Int = -1) {
+        if (!RemoteConnectionManager.state.value.isConnected) {
+            errorMessageFlow.value = "Receiver phone is not connected."
+            return
+        }
+        viewModelScope.launch {
+            RemoteConnectionManager.sendVolumeCommand(action, percent).onFailure { err ->
+                errorMessageFlow.value = err.localizedMessage ?: "Could not adjust Receiver volume."
+            }
+        }
+    }
+
     fun sendTap(normX: Float, normY: Float) {
         sendGestureCommand(
             RemoteTouchCommand(
                 action = RemoteTouchAction.TAP,
                 x1 = normX.coerceIn(0f, 1f),
                 y1 = normY.coerceIn(0f, 1f),
-                durationMs = 55L
+                durationMs = 95L
             )
         )
     }
 
-    fun sendLongPress(normX: Float, normY: Float) {
+    fun sendLongPress(normX: Float, normY: Float, holdDurationMs: Long = 650L) {
         sendGestureCommand(
             RemoteTouchCommand(
                 action = RemoteTouchAction.LONG_PRESS,
                 x1 = normX.coerceIn(0f, 1f),
                 y1 = normY.coerceIn(0f, 1f),
-                durationMs = 680L
+                durationMs = holdDurationMs.coerceIn(320L, 2_400L)
             )
         )
     }
@@ -151,7 +191,7 @@ class ScreenControlViewModel(application: Application) : AndroidViewModel(applic
                 y1 = y1.coerceIn(0f, 1f),
                 x2 = x2.coerceIn(0f, 1f),
                 y2 = y2.coerceIn(0f, 1f),
-                durationMs = durationMs.coerceIn(110L, 900L)
+                durationMs = durationMs.coerceIn(100L, 1_100L)
             )
         )
     }

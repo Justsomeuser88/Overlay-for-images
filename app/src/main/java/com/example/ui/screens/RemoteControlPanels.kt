@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -161,6 +162,7 @@ internal fun AdminControlPanel(
     onUploadFiles: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onOpenScreenControl: () -> Unit,
+    onOpenAudioPlayer: () -> Unit,
     onOpenVoiceSection: () -> Unit,
     onOpenVoiceClips: () -> Unit,
     onLogoutAndDisconnect: () -> Unit
@@ -635,6 +637,56 @@ internal fun AdminControlPanel(
             }
         }
 
+        // Quick Shortcut to YouTube Audio Player & Part Trimmer
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = "Audio Player",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Audio Player (YouTube & Parts)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Paste a YouTube link & play full audio or exact start–end parts here or remotely",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenAudioPlayer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("admin_open_audio_player_button")
+                ) {
+                    Text("Open")
+                }
+            }
+        }
+
         // Quick Shortcut to Ghost Voice Recorder Section
         Card(
             shape = RoundedCornerShape(24.dp),
@@ -760,6 +812,7 @@ internal fun ReceiverControlPanel(
     remoteUiState: RemoteControlUiState,
     onOpenOverlayPermission: () -> Unit,
     onOpenScreenControl: () -> Unit,
+    onOpenAudioPlayer: () -> Unit,
     onLogoutAndDisconnect: () -> Unit
 ) {
     val context = LocalContext.current
@@ -984,6 +1037,56 @@ internal fun ReceiverControlPanel(
                     onClick = onOpenScreenControl,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.testTag("receiver_open_screen_share_button")
+                ) {
+                    Text("Open")
+                }
+            }
+        }
+
+        // Quick Shortcut to YouTube Audio Player on Receiver
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = "Audio Player",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Audio Player (YouTube & Parts)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Play YouTube links or exact time parts locally or on the connected phone",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenAudioPlayer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("receiver_open_audio_player_button")
                 ) {
                     Text("Open")
                 }

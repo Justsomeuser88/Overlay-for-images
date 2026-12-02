@@ -44,7 +44,10 @@ interface RemoteReceiverCallbacks {
     suspend fun onRemoteVoiceReceived(base64: String, version: Long, durationMs: Long)
     suspend fun onRemoteVoiceStop()
     suspend fun onRemoteTouchCommand(command: RemoteTouchCommand)
+    suspend fun onRemoteVolumeCommand(action: RemoteTouchAction, volumePercent: Int)
+    suspend fun onRemoteQualityChanged(preset: ScreenQualityPreset)
     suspend fun onRemoteScreenRequest(start: Boolean)
+    suspend fun onRemoteAudioCommand(command: RemoteAudioCommand)
     suspend fun onRemotePeerLoggedOut()
     suspend fun onRemoteConnectionChanged(connected: Boolean, peerName: String?)
 }
@@ -63,7 +66,7 @@ object RemoteConnectionManager {
     private const val HEARTBEAT_INTERVAL_MS = 5_000L
     private const val RECONNECT_DELAY_MS = 2_200L
     private const val SOCKET_CONNECT_TIMEOUT_MS = 5_000
-    private const val SOCKET_READ_TIMEOUT_MS = 20_000
+    private const val SOCKET_READ_TIMEOUT_MS = 35_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
@@ -77,6 +80,9 @@ object RemoteConnectionManager {
 
     private val _screenState = MutableStateFlow(RemoteScreenLiveState())
     val screenState: StateFlow<RemoteScreenLiveState> = _screenState.asStateFlow()
+
+    private val _remoteAudioCommand = MutableStateFlow<RemoteAudioCommand?>(null)
+    val remoteAudioCommand: StateFlow<RemoteAudioCommand?> = _remoteAudioCommand.asStateFlow()
 
     private val isSendingScreenFrame = AtomicBoolean(false)
 
@@ -405,13 +411,16 @@ object RemoteConnectionManager {
     }
 
     /**
-     * Receiver notifies Admin whenever screen sharing or remote touch accessibility status changes.
+     * Receiver notifies Admin whenever screen sharing, lock state, volume, or touch status changes.
      */
     fun notifyReceiverScreenStatus(
         sharing: Boolean,
         touchReady: Boolean,
         width: Int,
-        height: Int
+        height: Int,
+        locked: Boolean = false,
+        volumePercent: Int = 50,
+        isMuted: Boolean = false
     ) {
         val conn = activeConnection ?: return
         scope.launch {
@@ -420,11 +429,71 @@ object RemoteConnectionManager {
                     put("type", "SCREEN_STATUS")
                     put("sharing", sharing)
                     put("touchReady", touchReady)
+                    put("locked", locked)
                     put("width", width)
                     put("height", height)
+                    put("volumePercent", volumePercent.coerceIn(0, 100))
+                    put("isMuted", isMuted)
                 }
                 sendJsonLine(conn, msg)
             }
+        }
+    }
+
+    /**
+     * Admin changes Receiver screen capture quality (HD Game / Balanced / Fast).
+     */
+    suspend fun sendScreenQuality(preset: ScreenQualityPreset): Result<Unit> = withContext(Dispatchers.IO) {
+        _screenState.update { it.copy(qualityPreset = preset) }
+        val conn = activeConnection ?: return@withContext Result.success(Unit)
+        runCatching {
+            sendJsonLine(
+                conn,
+                JSONObject().apply {
+                    put("type", "SCREEN_QUALITY")
+                    put("preset", preset.wireKey)
+                }
+            )
+        }
+    }
+
+    /**
+     * Admin adjusts Receiver media volume directly (Up, Down, Mute, or exact % slider).
+     */
+    suspend fun sendVolumeCommand(
+        action: RemoteTouchAction,
+        volumePercent: Int = -1
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = activeConnection
+            ?: return@withContext Result.failure(IllegalStateException("Receiver phone is not connected."))
+        runCatching {
+            val msg = JSONObject().apply {
+                put("type", "VOLUME")
+                put("action", action.wireKey)
+                put("volumePercent", volumePercent)
+            }
+            sendJsonLine(conn, msg)
+        }
+    }
+
+    /**
+     * Bi-directional YouTube Audio Player command (Play/Pause/Stop specific Start-End part on other phone).
+     */
+    suspend fun sendRemoteAudioCommand(command: RemoteAudioCommand): Result<Unit> = withContext(Dispatchers.IO) {
+        val conn = activeConnection
+            ?: return@withContext Result.failure(IllegalStateException("Other phone is not connected. Pair in Remote tab first."))
+        runCatching {
+            val msg = JSONObject().apply {
+                put("type", "AUDIO_PLAYER")
+                put("action", command.action.wireKey)
+                put("videoId", command.videoId)
+                put("label", command.label)
+                put("startSeconds", command.startSeconds)
+                put("endSeconds", command.endSeconds)
+                put("loopSegment", command.loopSegment)
+                put("commandId", command.commandId)
+            }
+            sendJsonLine(conn, msg)
         }
     }
 
@@ -464,6 +533,7 @@ object RemoteConnectionManager {
                 _screenState.update {
                     it.copy(
                         isReceiverSharing = false,
+                        isReceiverLocked = false,
                         latestFrame = null,
                         estimatedFps = 0f,
                         statusNote = "Stopped screen stream."
@@ -489,6 +559,7 @@ object RemoteConnectionManager {
         adminOverlayActive = false
         GhostVoicePlayer.stop()
         _screenState.value = RemoteScreenLiveState()
+        _remoteAudioCommand.value = null
         stopAllConnectionsInternal(clearState = true)
     }
 
@@ -778,18 +849,25 @@ object RemoteConnectionManager {
                     "SCREEN_STATUS" -> {
                         val sharing = msg.optBoolean("sharing", false)
                         val touchReady = msg.optBoolean("touchReady", false)
+                        val locked = msg.optBoolean("locked", false)
                         val w = msg.optInt("width", 1080).coerceAtLeast(320)
-                        val h = msg.optInt("height", 2400).coerceAtLeast(480)
+                        val h = msg.optInt("height", 2400).coerceAtLeast(320)
+                        val volPct = msg.optInt("volumePercent", _screenState.value.volumePercent).coerceIn(0, 100)
+                        val muted = msg.optBoolean("isMuted", volPct == 0)
                         _screenState.update { current ->
                             current.copy(
                                 isReceiverSharing = sharing,
                                 isReceiverTouchReady = touchReady,
+                                isReceiverLocked = locked,
                                 remoteScreenWidth = w,
                                 remoteScreenHeight = h,
+                                volumePercent = volPct,
+                                isMuted = muted,
                                 latestFrame = if (sharing) current.latestFrame else null,
-                                estimatedFps = if (sharing) current.estimatedFps else 0f,
+                                estimatedFps = if (sharing && !locked) current.estimatedFps else 0f,
                                 statusNote = when {
-                                    sharing && touchReady -> "Live screen & touch control active"
+                                    sharing && locked -> "Receiver phone locked — stream staying alive, resumes on unlock"
+                                    sharing && touchReady -> "Live HD screen & touch control active"
                                     sharing -> "Live screen active (enable Touch Control on Receiver to tap)"
                                     else -> "Receiver connected — tap Start Screen Share on Receiver"
                                 }
@@ -802,7 +880,7 @@ object RemoteConnectionManager {
                             val jpegBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
                             if (jpegBytes != null && jpegBytes.isNotEmpty()) {
                                 val w = msg.optInt("width", 1080).coerceAtLeast(320)
-                                val h = msg.optInt("height", 2400).coerceAtLeast(480)
+                                val h = msg.optInt("height", 2400).coerceAtLeast(320)
                                 val now = System.currentTimeMillis()
                                 val delta = (now - lastFrameArrivalMs).coerceAtLeast(1L)
                                 val instantFps = if (lastFrameArrivalMs > 0L) (1000f / delta).coerceIn(0.2f, 30f) else 1f
@@ -812,6 +890,7 @@ object RemoteConnectionManager {
                                     val smoothedFps = if (cur.estimatedFps <= 0.1f) instantFps else cur.estimatedFps * 0.7f + instantFps * 0.3f
                                     cur.copy(
                                         isReceiverSharing = true,
+                                        isReceiverLocked = false,
                                         remoteScreenWidth = w,
                                         remoteScreenHeight = h,
                                         latestFrame = RemoteScreenFrame(
@@ -837,6 +916,9 @@ object RemoteConnectionManager {
                     }
                     "STOP_VOICE" -> {
                         receiverCallbacks?.onRemoteVoiceStop()
+                    }
+                    "AUDIO_PLAYER" -> {
+                        parseAndDispatchAudioCommand(msg)
                     }
                     "LOGOUT" -> {
                         adminOverlayActive = false
@@ -1188,6 +1270,18 @@ object RemoteConnectionManager {
                             receiverCallbacks?.onRemoteTouchCommand(cmd)
                         }
                     }
+                    "VOLUME" -> {
+                        val action = RemoteTouchAction.fromWireKey(msg.optString("action"))
+                        if (action != null) {
+                            val volPct = msg.optInt("volumePercent", -1)
+                            receiverCallbacks?.onRemoteVolumeCommand(action, volPct)
+                        }
+                    }
+                    "SCREEN_QUALITY" -> {
+                        val preset = ScreenQualityPreset.fromWireKey(msg.optString("preset"))
+                        _screenState.update { it.copy(qualityPreset = preset) }
+                        receiverCallbacks?.onRemoteQualityChanged(preset)
+                    }
                     "SCREEN_REQUEST" -> {
                         val start = msg.optBoolean("start", true)
                         if (start) {
@@ -1200,12 +1294,16 @@ object RemoteConnectionManager {
                         }
                         receiverCallbacks?.onRemoteScreenRequest(start)
                     }
+                    "AUDIO_PLAYER" -> {
+                        parseAndDispatchAudioCommand(msg)
+                    }
                     "PONG" -> {
                         // Heartbeat acknowledged
                     }
                     "LOGOUT" -> {
                         isLoggedOutByLocal.set(true)
                         _screenState.value = RemoteScreenLiveState()
+                        _remoteAudioCommand.value = null
                         _state.value = RemoteLiveState(
                             localIpAddresses = LocalNetworkHelper.getLocalIpv4Addresses(),
                             statusText = "Admin logged out. Connect again to pair."
@@ -1238,6 +1336,24 @@ object RemoteConnectionManager {
                 receiverCallbacks?.onRemoteConnectionChanged(false, null)
             }
         }
+    }
+
+    private suspend fun parseAndDispatchAudioCommand(msg: JSONObject) {
+        val action = RemoteAudioAction.fromWireKey(msg.optString("action")) ?: return
+        val rawVideoId = msg.optString("videoId", "")
+        val safeVideoId = YouTubeUrlParser.extractVideoId(rawVideoId).orEmpty()
+        if (action == RemoteAudioAction.PLAY && safeVideoId.isBlank()) return
+        val cmd = RemoteAudioCommand(
+            action = action,
+            videoId = safeVideoId,
+            label = msg.optString("label", "").take(60),
+            startSeconds = msg.optInt("startSeconds", 0).coerceAtLeast(0),
+            endSeconds = msg.optInt("endSeconds", 0).coerceAtLeast(0),
+            loopSegment = msg.optBoolean("loopSegment", false),
+            commandId = msg.optLong("commandId", System.currentTimeMillis())
+        )
+        _remoteAudioCommand.value = cmd
+        receiverCallbacks?.onRemoteAudioCommand(cmd)
     }
 
     private fun sendJsonLine(peer: PeerStream, json: JSONObject) {

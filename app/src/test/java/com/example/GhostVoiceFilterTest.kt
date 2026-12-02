@@ -113,4 +113,57 @@ class GhostVoiceFilterTest {
             assertEquals(action, com.example.remote.RemoteTouchAction.fromWireKey(action.wireKey))
         }
     }
+
+    @Test
+    fun screenQualityPreset_roundTripsWireKeys() {
+        for (preset in com.example.remote.ScreenQualityPreset.entries) {
+            assertEquals(preset, com.example.remote.ScreenQualityPreset.fromWireKey(preset.wireKey))
+        }
+        assertEquals(
+            com.example.remote.ScreenQualityPreset.HD,
+            com.example.remote.ScreenQualityPreset.fromWireKey("unknown")
+        )
+    }
+
+    @Test
+    fun youTubeUrlParser_extractsValidVideoIdsAndTimestamps() {
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.remote.YouTubeUrlParser.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        )
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.remote.YouTubeUrlParser.extractVideoId("https://youtu.be/dQw4w9WgXcQ?t=45")
+        )
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.remote.YouTubeUrlParser.extractVideoId("https://youtube.com/shorts/dQw4w9WgXcQ?feature=share")
+        )
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.remote.YouTubeUrlParser.extractVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s")
+        )
+        assertEquals(
+            "dQw4w9WgXcQ",
+            com.example.remote.YouTubeUrlParser.extractVideoId("dQw4w9WgXcQ")
+        )
+        // Reject invalid / malicious URLs
+        assertEquals(
+            null,
+            com.example.remote.YouTubeUrlParser.extractVideoId("https://evil.example.com/watch?v=dQw4w9WgXcQ")
+        )
+        assertEquals(
+            null,
+            com.example.remote.YouTubeUrlParser.extractVideoId("javascript:alert(1)")
+        )
+        // Timestamp parsing
+        assertEquals(
+            90,
+            com.example.remote.YouTubeUrlParser.extractStartSecondsFromUrl("https://youtu.be/dQw4w9WgXcQ?t=1m30s")
+        )
+        assertEquals(45, com.example.remote.YouTubeUrlParser.parseTimeToSeconds("45"))
+        assertEquals(95, com.example.remote.YouTubeUrlParser.parseTimeToSeconds("01:35"))
+        assertEquals(3665, com.example.remote.YouTubeUrlParser.parseTimeToSeconds("1:01:05"))
+        assertEquals("01:35", com.example.remote.YouTubeUrlParser.formatSeconds(95))
+    }
 }

@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import android.media.AudioManager
 import com.example.MainActivity
 import com.example.R
 import com.example.data.LocalImageStorage
@@ -22,10 +23,14 @@ import com.example.data.OverlaySettings
 import com.example.data.SettingsRepository
 import com.example.data.SocialApp
 import com.example.remote.GhostVoicePlayer
+import com.example.remote.RemoteAudioCommand
 import com.example.remote.RemoteConnectionManager
 import com.example.remote.RemoteReceiverCallbacks
 import com.example.remote.RemoteRole
+import com.example.remote.RemoteTouchAction
 import com.example.remote.RemoteTouchCommand
+import com.example.remote.ScreenQualityPreset
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -198,10 +203,75 @@ class OverlayForegroundService : Service() {
             RemoteControlAccessibilityService.executeRemoteCommand(command)
         }
 
+        override suspend fun onRemoteVolumeCommand(action: RemoteTouchAction, volumePercent: Int) {
+            runCatching {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                when (action) {
+                    RemoteTouchAction.VOLUME_UP -> {
+                        am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_RAISE,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    }
+                    RemoteTouchAction.VOLUME_DOWN -> {
+                        am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_LOWER,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    }
+                    RemoteTouchAction.VOLUME_MUTE -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.adjustStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                AudioManager.ADJUST_TOGGLE_MUTE,
+                                AudioManager.FLAG_SHOW_UI
+                            )
+                        } else {
+                            val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            am.setStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                if (current > 0) 0 else (maxVol / 2).coerceAtLeast(1),
+                                AudioManager.FLAG_SHOW_UI
+                            )
+                        }
+                    }
+                    RemoteTouchAction.VOLUME_SET -> {
+                        if (volumePercent in 0..100) {
+                            val target = ((volumePercent / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+                        }
+                    }
+                    else -> Unit
+                }
+                val (volPct, muted) = ScreenCaptureService.readCurrentVolumeState(applicationContext)
+                val metrics = resources.displayMetrics
+                RemoteConnectionManager.notifyReceiverScreenStatus(
+                    sharing = ScreenCaptureService.isSharing.value,
+                    touchReady = RemoteControlAccessibilityService.isServiceActive(),
+                    width = metrics.widthPixels.coerceAtLeast(320),
+                    height = metrics.heightPixels.coerceAtLeast(320),
+                    locked = ScreenCaptureService.isDeviceLocked(applicationContext),
+                    volumePercent = volPct,
+                    isMuted = muted
+                )
+            }
+        }
+
+        override suspend fun onRemoteQualityChanged(preset: ScreenQualityPreset) {
+            ScreenCaptureService.setQualityPreset(preset)
+        }
+
         override suspend fun onRemoteScreenRequest(start: Boolean) {
             if (!start) {
                 ScreenCaptureService.stopCapture(applicationContext)
             }
+        }
+
+        override suspend fun onRemoteAudioCommand(command: RemoteAudioCommand) {
+            // Delivered cleanly via RemoteConnectionManager.remoteAudioCommand StateFlow to AudioPlayerScreen
         }
 
         override suspend fun onRemotePeerLoggedOut() {
@@ -232,11 +302,15 @@ class OverlayForegroundService : Service() {
                 }
                 if (connected) {
                     val metrics = resources.displayMetrics
+                    val (volPct, muted) = ScreenCaptureService.readCurrentVolumeState(applicationContext)
                     RemoteConnectionManager.notifyReceiverScreenStatus(
                         sharing = ScreenCaptureService.isSharing.value,
                         touchReady = RemoteControlAccessibilityService.isServiceActive(),
-                        width = metrics.widthPixels.coerceAtLeast(360),
-                        height = metrics.heightPixels.coerceAtLeast(640)
+                        width = metrics.widthPixels.coerceAtLeast(320),
+                        height = metrics.heightPixels.coerceAtLeast(320),
+                        locked = ScreenCaptureService.isDeviceLocked(applicationContext),
+                        volumePercent = volPct,
+                        isMuted = muted
                     )
                 } else {
                     remoteOverlayCommanded = false
